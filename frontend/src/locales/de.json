@@ -2563,6 +2563,7 @@
     "regionLabel": "Schnellantwort",
     "placeholder": "Schnellantwort schreiben…",
     "popOut": "Im vollständigen Editor öffnen",
+    "close": "Schnellantwort schließen",
     "signatureIncluded": "Signatur wird angehängt"
   }
 }
