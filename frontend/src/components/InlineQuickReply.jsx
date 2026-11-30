@@ -20,7 +20,7 @@ import {
 } from '../utils/draftAutosave.js';
 import { aiSenderNote, signatureText } from '../utils/aiSenderNote.js';
 import { buildAiRewritePrompt } from '../utils/aiRewrite.js';
-import { extractReplyDraftText } from '../utils/quickReplyDraft.js';
+import { extractReplyDraftText, matchQuickReplyDraftMode } from '../utils/quickReplyDraft.js';
 import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
 import { AiReplyIcon, ChevronIcon } from './MessageActions.jsx';
 import {
@@ -329,8 +329,20 @@ export default function InlineQuickReply({
         .then(result => {
           if (!active || !mountedRef.current || sessionRef.current !== session
             || session.userTyped || session.text || !result?.draft) return;
+          const { accounts: currentAccounts, folders: currentFolders } = useStore.getState();
+          const matchedReplyAll = matchQuickReplyDraftMode(result.draft, result.body, {
+            targetMessage: session.targetMessage,
+            accounts: currentAccounts,
+            folders: currentFolders,
+            currentReplyAll: session.replyAll,
+          });
+          if (matchedReplyAll === null) return;
           const text = extractReplyDraftText(result.body, { subject });
           if (!text) return;
+          if (matchedReplyAll !== session.replyAll) {
+            session.replyAll = matchedReplyAll;
+            setReplyAll(matchedReplyAll);
+          }
           session.pointer = {
             uid: result.draft.uid ?? null,
             folder: result.draft.folder ?? null,
@@ -339,7 +351,7 @@ export default function InlineQuickReply({
           session.text = text;
           session.dirty = false;
           session.lastSavedText = text;
-          session.lastSavedReplyAll = session.replyAll;
+          session.lastSavedReplyAll = matchedReplyAll;
           const now = Date.now();
           session.lastEditAt = now;
           session.lastSaveAt = now;

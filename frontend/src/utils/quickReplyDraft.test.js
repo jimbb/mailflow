@@ -1,7 +1,7 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { extractReplyDraftText } from './quickReplyDraft.js';
+import { extractReplyDraftText, matchQuickReplyDraftMode } from './quickReplyDraft.js';
 
 let prevDOMParser;
 before(() => {
@@ -60,5 +60,75 @@ describe('extractReplyDraftText', () => {
   test('returns empty string when draft only contains signature and quoted history', () => {
     const html = '<div data-mailflow-signature="1"><p>Sig</p></div><div style="border-left:3px solid #ccc"><p>On 1/1/2026, Dave &lt;dave@x.test&gt; wrote:</p><p>Hi</p></div>';
     assert.equal(extractReplyDraftText({ html }, { subject: 'Re: Hi' }), '');
+  });
+
+  test('preserves single line breaks between consecutive paragraphs', () => {
+    const html = '<p style="margin:0">Line one</p><p style="margin:0">Line two</p>';
+    assert.equal(extractReplyDraftText({ html }, { subject: 'Re: Hi' }), 'Line one\nLine two');
+  });
+});
+
+describe('matchQuickReplyDraftMode', () => {
+  const accounts = [{ id: 'acct-1', email_address: 'me@example.com' }];
+  const folders = { 'acct-1': [{ path: 'INBOX' }] };
+  const targetMessage = {
+    id: 'm2',
+    account_id: 'acct-1',
+    folder: 'INBOX',
+    from_email: 'dave@partner.example',
+    from_name: 'Dave',
+    to_addresses: [{ email: 'me@example.com' }],
+    cc_addresses: [{ email: 'bob@partner.example' }],
+    subject: 'Re: Plan',
+    message_id: '<m2@x>',
+  };
+
+  test('matches current mode or switches between reply and reply-all case-insensitively', () => {
+    const replyDraft = {
+      account_id: 'acct-1',
+      has_attachments: false,
+      to_addresses: [{ email: 'DAVE@partner.example' }],
+      cc_addresses: [],
+      bcc_addresses: [],
+    };
+    assert.equal(
+      matchQuickReplyDraftMode(replyDraft, { attachments: [] }, { targetMessage, accounts, folders, currentReplyAll: false }),
+      false,
+    );
+
+    const replyAllDraft = {
+      ...replyDraft,
+      cc_addresses: [{ email: 'BOB@partner.example' }],
+    };
+    assert.equal(
+      matchQuickReplyDraftMode(replyAllDraft, { attachments: [] }, { targetMessage, accounts, folders, currentReplyAll: false }),
+      true,
+    );
+  });
+
+  test('rejects drafts with attachments or modified recipients', () => {
+    const base = {
+      account_id: 'acct-1',
+      has_attachments: false,
+      to_addresses: [{ email: 'dave@partner.example' }],
+      cc_addresses: [],
+      bcc_addresses: [],
+    };
+    assert.equal(
+      matchQuickReplyDraftMode({ ...base, has_attachments: true }, { attachments: [] }, { targetMessage, accounts, folders }),
+      null,
+    );
+    assert.equal(
+      matchQuickReplyDraftMode(base, { attachments: [{ part: '2', filename: 'a.pdf' }] }, { targetMessage, accounts, folders }),
+      null,
+    );
+    assert.equal(
+      matchQuickReplyDraftMode({ ...base, cc_addresses: [{ email: 'extra@partner.example' }] }, { attachments: [] }, { targetMessage, accounts, folders }),
+      null,
+    );
+    assert.equal(
+      matchQuickReplyDraftMode({ ...base, bcc_addresses: [{ email: 'secret@partner.example' }] }, { attachments: [] }, { targetMessage, accounts, folders }),
+      null,
+    );
   });
 });
