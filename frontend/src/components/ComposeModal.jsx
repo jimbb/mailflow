@@ -1,7 +1,10 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, forwardRef } from 'react';
 import { flushSync } from 'react-dom';
 import { createComposeSwitch } from '../utils/composeSwitch.js';
-import { shouldAutosave, isAutosaveDue } from '../utils/draftAutosave.js';
+import {
+  shouldAutosave, isAutosaveDue,
+  AUTOSAVE_TICK_MS, AUTOSAVE_IDLE_MS, AUTOSAVE_MIN_GAP_MS, AUTOSAVE_MAX_MS,
+} from '../utils/draftAutosave.js';
 import { useTranslation } from 'react-i18next';
 import DOMPurify from 'dompurify';
 import { sanitizeEmailForApp } from '../utils/appEmailHtml.js';
@@ -38,6 +41,7 @@ import { openSentMessage } from '../utils/openSentMessage.js';
 import { aiReplyAvailable, loadReplyConversation, buildReplyPrompt, MAX_INSTRUCTION_CHARS } from '../utils/aiReply.js';
 import { frameGeometry } from '../utils/frameGeometry.js';
 import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
+import { buildAiRewritePrompt } from '../utils/aiRewrite.js';
 import { stripTags } from '../utils/stripTags.js';
 import { aiTextToHtml } from '../utils/aiText.js';
 import { browserTimeZone, checkSendAt, formatSendAt } from '../utils/scheduleTimes.js';
@@ -962,18 +966,9 @@ export default function ComposeModal() {
         system: 'You are a professional email writing assistant. Write a complete, well-structured email based on the provided subject and recipient context, and on the notes or partial draft the user has written, if any: keep every point, fact, name, date and number from them and do not add claims they do not make. Return only the email body text. Use plain text with no markdown or HTML. Use double newlines between paragraphs.',
         user: `Subject: ${subject || '(none)'}\nTo: ${toStr || '(none)'}\n\n${notes ? `What I have written so far:\n${notes}\n\nWrite a complete professional email from it.` : 'Write a complete professional email.'}`,
       },
-      improve: {
-        system: 'You are a professional email writing assistant. Improve the following email for clarity, tone, and professionalism. Return only the improved email body text. Use plain text with no markdown or HTML.',
-        user: currentText.trim() || '(empty)',
-      },
-      shorten: {
-        system: 'You are a professional email writing assistant. Shorten the following email while preserving all key information. Return only the shortened email body text. Use plain text with no markdown or HTML.',
-        user: currentText.trim() || '(empty)',
-      },
-      grammar: {
-        system: 'You are a professional email writing assistant. Fix the grammar, spelling, and punctuation in the following email without changing its meaning. Return only the corrected text. Use plain text with no markdown or HTML.',
-        user: currentText.trim() || '(empty)',
-      },
+      improve: buildAiRewritePrompt('improve', currentText),
+      shorten: buildAiRewritePrompt('shorten', currentText),
+      grammar: buildAiRewritePrompt('grammar', currentText),
     };
     const { system, user } = PROMPTS[action] || PROMPTS.draft;
     // Improve, Shorten and Grammar replace the whole draft with their result (applyAiText), so
@@ -3751,18 +3746,7 @@ const FontSize = Extension.create({
 
 const DEFAULT_FONT_SIZE = '14px';
 
-// How often an unsaved compose is written back to the Drafts folder. Long enough that a
-// normal editing session costs only a handful of IMAP appends, short enough that a refresh
-// loses at most this much typing. doSaveDraft replaces the existing draft via existingUid,
-// so repeated saves update one message rather than filling Drafts with copies.
-// Autosave cadence. The timer only decides *whether* to save; isAutosaveDue owns the rule.
-// A save costs two IMAP round trips (APPEND the new draft, delete the previous uid) and
-// re-uploads the whole body, so saving during active typing is the expensive case. Saving
-// shortly after typing stops gives a far smaller loss window for fewer writes than polling.
-const AUTOSAVE_TICK_MS = 5000;   // how often the rule is evaluated
-const AUTOSAVE_IDLE_MS = 5000;   // save this long after the last edit
-const AUTOSAVE_MIN_GAP_MS = 15000; // floor: never save more often than this
-const AUTOSAVE_MAX_MS = 30000;   // never leave a dirty compose unsaved longer than this
+// Autosave cadence constants (AUTOSAVE_*) live in utils/draftAutosave.js; isAutosaveDue owns the rule.
 
 const FONT_SIZES = [
   { label: '10', value: '10px' },

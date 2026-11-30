@@ -7,6 +7,11 @@
 // folder on an interval; doSaveDraft replaces the existing draft rather than appending a new
 // one, so repeated saves update a single message.
 
+export const AUTOSAVE_TICK_MS = 5000;
+export const AUTOSAVE_IDLE_MS = 5000;
+export const AUTOSAVE_MIN_GAP_MS = 15000;
+export const AUTOSAVE_MAX_MS = 30000;
+
 /**
  * Whether the autosave timer should write a draft on this tick.
  *
