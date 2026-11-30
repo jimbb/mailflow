@@ -438,8 +438,21 @@ describe('InlineQuickReply', () => {
           ok: true,
           status: 200,
           json: async () => ({
-            draft: { uid: 555, folder: 'Drafts', account_id: 'acct-1' },
-            body: { html: savedDraftHtml, text: 'Saved server reply\n\n-- \nBest,\nJimmy\n\n---\nOn 2/2/2026, Dave <dave@partner.example> wrote:\n> Old msg' },
+            draft: {
+              uid: 555,
+              folder: 'Drafts',
+              account_id: 'acct-1',
+              has_attachments: false,
+              attachments_complete: true,
+              to_addresses: [{ email: 'DAVE@partner.example', name: 'Dave' }],
+              cc_addresses: [],
+              bcc_addresses: [],
+            },
+            body: {
+              html: savedDraftHtml,
+              text: 'Saved server reply\n\n-- \nBest,\nJimmy\n\n---\nOn 2/2/2026, Dave <dave@partner.example> wrote:\n> Old msg',
+              attachments: [],
+            },
           }),
         };
         if (lookupMode === 'deferred') return new Promise(resolve => { resolveLookup = () => resolve(res); });
@@ -502,6 +515,107 @@ describe('InlineQuickReply', () => {
     resolveLookup();
     await flush(40);
     assert.equal(replyBox().value, 'User typed first', 'late reply-draft load does not overwrite user text');
+  });
+
+  test('skips reply drafts with attachments or extra Cc without overwriting them, and switches mode for matching Reply All drafts', async (t) => {
+    const saved = [];
+    let draftResponse = null;
+    const { fn } = makeFetchMock({
+      getReplyDraft: () => ({ ok: true, status: 200, json: async () => draftResponse }),
+      saveDraft: (body) => {
+        saved.push(body);
+        return { ok: true, status: 200, json: async () => ({ uid: 800 + saved.length, folder: 'Drafts' }) };
+      },
+    });
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fn;
+    t.after(async () => {
+      globalThis.fetch = prevFetch;
+      await React.act(async () => root.render(React.createElement('div')));
+    });
+
+    // 1. Draft with an attachment stays untouched; later quick-reply save creates a fresh draft (no existingUid)
+    draftResponse = {
+      draft: {
+        uid: 601,
+        folder: 'Drafts',
+        account_id: 'acct-1',
+        has_attachments: true,
+        attachments_complete: true,
+        to_addresses: [{ email: 'dave@partner.example' }],
+        cc_addresses: [],
+        bcc_addresses: [],
+      },
+      body: {
+        html: '<p>Composer draft with file</p>',
+        attachments: [{ part: '2', filename: 'spec.pdf', size: 2048 }],
+      },
+    };
+    await React.act(async () => {
+      root.render(React.createElement(InlineQuickReply, { key: 'skip-attach', targetMessage: THREAD_A[1] }));
+    });
+    await flush(40);
+    assert.equal(replyBox().value, '', 'draft with attachment is not loaded into quick reply');
+
+    await setTextarea(replyBox(), 'Separate quick reply');
+    await click(btnByText('compose.saveDraft', qr()));
+    await flush(30);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].existingUid, undefined, 'does not overwrite composer draft with attachments');
+
+    // 2. Draft with an extra Cc edited in full composer stays untouched; later save sends no existingUid
+    draftResponse = {
+      draft: {
+        uid: 602,
+        folder: 'Drafts',
+        account_id: 'acct-1',
+        has_attachments: false,
+        attachments_complete: true,
+        to_addresses: [{ email: 'dave@partner.example' }],
+        cc_addresses: [{ email: 'bob@partner.example' }, { email: 'extra@partner.example' }],
+        bcc_addresses: [],
+      },
+      body: {
+        html: '<p>Composer draft with extra Cc</p>',
+        attachments: [],
+      },
+    };
+    await React.act(async () => {
+      root.render(React.createElement(InlineQuickReply, { key: 'skip-cc', targetMessage: THREAD_A[1] }));
+    });
+    await flush(40);
+    assert.equal(replyBox().value, '', 'draft with extra Cc is not loaded into quick reply');
+
+    await setTextarea(replyBox(), 'Another quick reply');
+    await click(btnByText('compose.saveDraft', qr()));
+    await flush(30);
+    assert.equal(saved.length, 2);
+    assert.equal(saved[1].existingUid, undefined, 'does not overwrite composer draft with custom Cc');
+
+    // 3. Matching Reply All draft switches quick reply from Reply to Reply All mode and loads it
+    draftResponse = {
+      draft: {
+        uid: 603,
+        folder: 'Drafts',
+        account_id: 'acct-1',
+        has_attachments: false,
+        attachments_complete: true,
+        to_addresses: [{ email: 'dave@partner.example' }],
+        cc_addresses: [{ email: 'bob@partner.example' }],
+        bcc_addresses: [],
+      },
+      body: {
+        html: '<p>Saved reply-all draft</p>',
+        attachments: [],
+      },
+    };
+    await React.act(async () => {
+      root.render(React.createElement(InlineQuickReply, { key: 'match-replyall', targetMessage: THREAD_A[1], mode: false }));
+    });
+    await flush(40);
+    assert.equal(replyBox().value, 'Saved reply-all draft', 'loads matching Reply All draft');
+    const replyAllBtn = btnByText('message.replyAll', qr());
+    assert.equal(replyAllBtn?.getAttribute('aria-pressed'), 'true', 'switches quick reply to Reply All mode');
   });
 
   test('saves dirty draft on unmount and preserves draft when send fails', async (t) => {
