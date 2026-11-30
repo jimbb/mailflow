@@ -678,9 +678,9 @@ export default function InlineQuickReply({
     }
   };
 
-  const triggerThreadRefresh = (threadId, accountId, ownerId) => {
+  const triggerThreadRefresh = (threadId, accountId, ownerId, sentMessageId) => {
     if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('mailflow:thread_refresh', { detail: { accountId } }));
+      window.dispatchEvent(new CustomEvent('mailflow:thread_refresh', { detail: { accountId, sentMessageId } }));
     }
     if (!threadId) return;
     const refreshThread = async () => {
@@ -880,7 +880,7 @@ export default function InlineQuickReply({
             persistent: true,
           });
         }
-        triggerThreadRefresh(capturedMeta.threadId, capturedMeta.accountId, ownerId);
+        triggerThreadRefresh(capturedMeta.threadId, capturedMeta.accountId, ownerId, result?.messageId);
       };
 
       if (sendResult?.pending) {
