@@ -2586,6 +2586,7 @@
     "regionLabel": "Szybka odpowiedź",
     "placeholder": "Napisz szybką odpowiedź…",
     "popOut": "Otwórz w pełnym edytorze",
+    "close": "Zamknij szybką odpowiedź",
     "signatureIncluded": "Podpis zostanie dodany"
   }
 }

@@ -2563,6 +2563,7 @@
     "regionLabel": "Resposta rápida",
     "placeholder": "Escreva uma resposta rápida…",
     "popOut": "Abrir no editor completo",
+    "close": "Fechar resposta rápida",
     "signatureIncluded": "A assinatura será adicionada"
   }
 }

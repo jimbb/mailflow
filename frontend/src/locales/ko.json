@@ -2563,6 +2563,7 @@
     "regionLabel": "빠른 답장",
     "placeholder": "빠른 답장 작성…",
     "popOut": "전체 작성 창에서 열기",
+    "close": "빠른 답장 닫기",
     "signatureIncluded": "서명이 추가됩니다"
   }
 }
