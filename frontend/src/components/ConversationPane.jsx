@@ -85,6 +85,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
   const [picker, setPicker] = useState(null);
   const [openedOnNewest, setOpenedOnNewest] = useState(null);
   const [quickReplyTarget, setQuickReplyTarget] = useState(null);
+  const [quickReplyClosed, setQuickReplyClosed] = useState(false);
   const quickReplyTokenRef = useRef(0);
   // The conversation the cards on screen belong to, set when its fetch lands (the stack's key).
   const [loadedConversation, setLoadedConversation] = useState(null);
@@ -188,6 +189,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
   useEffect(() => {
     setPicker(null);
     setQuickReplyTarget(null);
+    setQuickReplyClosed(false);
   }, [threadId, accountId]);
 
   // Opening a message from the list opens it here too. Picking a different message in the
@@ -219,6 +221,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
   const handleInlineReply = (message, replyAll) => {
     if (!message || message.is_draft) return;
     quickReplyTokenRef.current += 1;
+    setQuickReplyClosed(false);
     setQuickReplyTarget({
       messageId: message.id,
       replyAll: Boolean(replyAll),
@@ -528,7 +531,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         ))}
       </div>
       </SwipePager>
-      {inlineQuickReply && activeQuickReplyTarget && (
+      {inlineQuickReply && activeQuickReplyTarget && !quickReplyClosed && (
         <InlineQuickReply
           key={loadedConversation ?? ''}
           conversationKey={loadedConversation ?? ''}
@@ -537,7 +540,9 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
           focusToken={quickReplyTarget?.token || 0}
           isMobile={isMobile}
           // The quick reply is plain text, so the composer's rich-text condition does not apply.
-          aiEnabled={aiReplyAvailable(aiStatus, false)}
+          aiEnabled={Boolean(aiStatus?.enabled && aiStatus?.features?.compose)}
+          aiReplyEnabled={aiReplyAvailable(aiStatus, false)}
+          onClose={() => setQuickReplyClosed(true)}
         />
       )}
     </div>

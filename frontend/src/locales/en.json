@@ -2563,6 +2563,7 @@
     "regionLabel": "Quick reply",
     "placeholder": "Write a quick reply…",
     "popOut": "Open in full composer",
+    "close": "Close quick reply",
     "signatureIncluded": "Signature will be added"
   }
 }

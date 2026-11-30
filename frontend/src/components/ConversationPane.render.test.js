@@ -1800,16 +1800,15 @@ describe('inline quick reply', () => {
     await wait(50);
 
     const qr = () => document.querySelector('[data-inline-quick-reply]');
-    const textarea = () => qr().querySelector('textarea');
+    const textarea = () => qr().querySelector('textarea[aria-label="quickReply.placeholder"]');
     await setTextarea(textarea(), 'ok approved, ship friday');
-    await click(qr().querySelector('button[aria-label="compose.toolbar.aiReply"]'));
-    const input = qr().querySelector('input[aria-label="compose.toolbar.aiReplyInstruction"]');
-    assert.ok(input, 'the AI button opens the instruction field, also for a plain-text user');
-    const setInput = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
-    await React.act(async () => {
-      setInput.call(input, 'thank him too');
-      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    });
+    await click(qr().querySelector('button[aria-label="compose.toolbar.aiAssist"]'));
+    const replyItem = [...qr().querySelectorAll('[role="menuitem"]')].find(b => b.textContent === 'compose.toolbar.aiReply');
+    assert.ok(replyItem, 'the AI menu offers Reply with AI, also for a plain-text user');
+    await click(replyItem);
+    const input = qr().querySelector('textarea[aria-label="compose.toolbar.aiReplyInstruction"]');
+    assert.ok(input, 'choosing Reply with AI opens the instruction textarea');
+    await setTextarea(input, 'thank him too');
     await click([...qr().querySelectorAll('button')].find(b => b.textContent === 'compose.toolbar.aiReplyGenerate'));
     await wait(50);
 

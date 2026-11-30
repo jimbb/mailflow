@@ -37,7 +37,7 @@ function looksLikeHtmlDocument(text) {
 
 // Elements whose text content never renders, so leaving them in would hand the model CSS
 // and script debris as if it were body text.
-const INERT_SELECTOR = 'script, style, head, title, noscript, template';
+export const INERT_SELECTOR = 'script, style, head, title, noscript, template';
 
 // Wrappers mail clients put around quoted history: the cite-marked blockquote (Apple Mail,
 // Thunderbird), plus Gmail's div.gmail_quote/div.gmail_attr and Yahoo's yahoo_quoted. A
@@ -45,7 +45,7 @@ const INERT_SELECTOR = 'script, style, head, title, noscript, template';
 // ends by quoting a contract clause or a saying loses it otherwise (#647 review) — and
 // Outlook's quotes are unclassed plain paragraphs, caught by the text-level pass
 // (stripQuotedHistory) below.
-const QUOTE_WRAPPER_SELECTOR = 'blockquote[type=cite], [class*="gmail_quote"], [class*="gmail_attr"], [class*="yahoo_quoted"]';
+export const QUOTE_WRAPPER_SELECTOR = 'blockquote[type=cite], [class*="gmail_quote"], [class*="gmail_attr"], [class*="yahoo_quoted"]';
 
 // Forward markers: Gmail's "---------- Forwarded message ---------" (in the client's UI
 // language) and Apple Mail's "Begin forwarded message:". A forward carries a whole other
@@ -71,7 +71,7 @@ const BLOCK_TAGS = new Set([
 // Visible text of a node with block boundaries as newlines: textContent alone welds
 // paragraphs into one run, and both the extraction and the quote/forward checks below
 // read line shapes ("first line is a marker", "From: … / Sent: … on their own lines").
-function nodeText(node, keepQuotes) {
+export function nodeText(node, keepQuotes) {
   const out = [];
   const walk = (current) => {
     for (const child of current.childNodes) {
@@ -133,7 +133,7 @@ function isForwardWrapper(node) {
 // div.gmail_quote), no real text after it (a newsletter pull-quote is a mid-document
 // blockquote, an inline answer continues below its quote), and not a forward (#647
 // review). Wrappers nested in wrappers are content of their parent, not their own call.
-function cutTrailingQuoteWrappers(root) {
+export function cutTrailingQuoteWrappers(root) {
   const segments = [];
   let run = null;
   const flush = () => {
@@ -201,14 +201,14 @@ function htmlToText(html, keepQuotes, subject = '') {
 
 // "On Mon, Oct 19, 2026 at 8:27 AM X <x@y.z> wrote:" — the attribution line Gmail, Apple
 // Mail and Thunderbird put above the quoted history, including localized variants.
-const QUOTE_INTRO_RE = new RegExp(
+export const QUOTE_INTRO_RE = new RegExp(
   '^\\s{0,8}.{1,220}(?:wrote|schrieb|schreef|a écrit|ha scritto|escribió|escreveu'
   + '|kirjoitti|napisał(?:a)?|написал(?:а)?|写道|작성)\\s*[:：]\\s*$', 'i');
 
 // Real attributions name a time or an address. Prose can end in "wrote:" too ("focus on
 // what the author wrote:") and never starts a cut by itself — but a `>`-quoted block
 // under it is still trailing history and still cuts at its first quoted line.
-const looksAttributed = line => /\d/.test(line) || /<[^<>]+@[^<>]+>/.test(line);
+export const looksAttributed = line => /\d/.test(line) || /<[^<>]+@[^<>]+>/.test(line);
 
 // Localized quote-header labels (Outlook desktop quotes are unclassed paragraphs of
 // `Label: value` lines in the sender's UI language). One such line alone could be a
