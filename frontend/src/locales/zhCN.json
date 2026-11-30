@@ -2563,6 +2563,7 @@
     "regionLabel": "快速回复",
     "placeholder": "撰写快速回复…",
     "popOut": "在完整编辑器中打开",
+    "close": "关闭快速回复",
     "signatureIncluded": "将附带签名"
   }
 }

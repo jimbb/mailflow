@@ -2586,6 +2586,7 @@
     "regionLabel": "Rychlá odpověď",
     "placeholder": "Napsat rychlou odpověď…",
     "popOut": "Otevřít v plném editoru",
+    "close": "Zavřít rychlou odpověď",
     "signatureIncluded": "Podpis bude připojen"
   }
 }

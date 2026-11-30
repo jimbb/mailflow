@@ -7,6 +7,19 @@
 // folder on an interval; doSaveDraft replaces the existing draft rather than appending a new
 // one, so repeated saves update a single message.
 
+// How often an unsaved compose is written back to the Drafts folder. Long enough that a
+// normal editing session costs only a handful of IMAP appends, short enough that a refresh
+// loses at most this much typing. doSaveDraft replaces the existing draft via existingUid,
+// so repeated saves update one message rather than filling Drafts with copies.
+// Autosave cadence. The timer only decides *whether* to save; isAutosaveDue owns the rule.
+// A save costs two IMAP round trips (APPEND the new draft, delete the previous uid) and
+// re-uploads the whole body, so saving during active typing is the expensive case. Saving
+// shortly after typing stops gives a far smaller loss window for fewer writes than polling.
+export const AUTOSAVE_TICK_MS = 5000;   // how often the rule is evaluated
+export const AUTOSAVE_IDLE_MS = 5000;   // save this long after the last edit
+export const AUTOSAVE_MIN_GAP_MS = 15000; // floor: never save more often than this
+export const AUTOSAVE_MAX_MS = 30000;   // never leave a dirty compose unsaved longer than this
+
 /**
  * Whether the autosave timer should write a draft on this tick.
  *
