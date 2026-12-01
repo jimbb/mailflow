@@ -32,3 +32,14 @@ export function uniqueListRows(rows, threaded) {
   }
   return out;
 }
+
+// The open message a refresh of the unread list left out (it was just read), put back so the
+// reader keeps it: where its conversation is listed now (the newer of the two stays), else where
+// the list's order puts it. Not on top: new mail arriving meanwhile has to stay first.
+export function keepOpenRow(rows, open, threaded, compare) {
+  const key = listRowKey(open, threaded);
+  let at = rows.findIndex(m => listRowKey(m, threaded) === key);
+  if (at < 0) at = rows.findIndex(m => compare(open, m) < 0);
+  if (at < 0) at = rows.length;
+  return uniqueListRows([...rows.slice(0, at), open, ...rows.slice(at)], threaded);
+}
