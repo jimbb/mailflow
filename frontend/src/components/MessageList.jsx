@@ -23,7 +23,7 @@ import RowHoverActions from './RowHoverActions.jsx';
 import UndoBar from './UndoBar.jsx';
 import ScheduledList from './ScheduledList.jsx';
 import { SCHEDULED_VIEW } from '../utils/scheduledCompose.js';
-import { applyListOrder, isSortableList, listOrderFor } from '../utils/listSort.js';
+import { applyListOrder, compareListOrder, isSortableList, listOrderFor } from '../utils/listSort.js';
 import ListSortMenu from './ListSortMenu.jsx';
 import { useListFirst } from '../hooks/useListFirst.js';
 import { useHeaderControlsFit } from '../hooks/useHeaderControlsFit.js';
@@ -35,7 +35,7 @@ import {
 } from '../utils/gtd.js';
 import { formatDate, formatDateTime, formatSnoozeUntil } from '../utils/formatDate.js';
 import { SNOOZED_FOLDER, unsnooze, changeSnooze, refreshCounts } from '../utils/snoozeActions.js';
-import { listRowKey, uniqueListRows } from '../utils/listRows.js';
+import { keepOpenRow, listRowKey, uniqueListRows } from '../utils/listRows.js';
 import { advanceSelectionAfterRemoval, registerRowOpener } from '../utils/listSelection.js';
 import { pickMessageReplyAlias, resolveReplyRecipients, openReplyFromMessage, openForwardFromMessage, openForwardAsAttachmentFromMessage } from '../utils/composeFromMessage.js';
 import { selectedMessage, markMessageUnread } from '../utils/messageHotkeys.js';
@@ -653,14 +653,7 @@ function MailboxList() {
             const activeId = useStore.getState().selectedMessageId;
             if (unreadOnly && activeId && !msgs.some(m => m.id === activeId)) {
               const kept = useStore.getState().messages.find(m => m.id === activeId);
-              // A conversation is listed under its newest unread message, so once the open one is
-              // read the server lists the conversation under another of its messages. The open row
-              // goes where that one is, and the newer of the two stays (utils/listRows.js).
-              if (kept) {
-                const threaded = params.threaded === 'true';
-                const at = Math.max(0, msgs.findIndex(m => listRowKey(m, threaded) === listRowKey(kept, threaded)));
-                msgs = uniqueListRows([...msgs.slice(0, at), kept, ...msgs.slice(at)], threaded);
-              }
+              if (kept) msgs = keepOpenRow(msgs, kept, params.threaded === 'true', compareListOrder(listOrder));
             }
             setMessages(msgs);
             if (sm === 'paginated') {
