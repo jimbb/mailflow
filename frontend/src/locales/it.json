@@ -1724,6 +1724,7 @@
       "apiKeyPh": "Lasciare vuoto per i provider locali (es. Ollama)",
       "model": "Modello",
       "modelPh": "es. llama3, gpt-4o",
+      "modelHelp": "Più modelli, separati da virgole, vengono provati in ordine",
       "extraHeaders": "Intestazioni di richiesta aggiuntive",
       "extraHeadersHelp": "Per un gateway o un proxy davanti al provider che richiede un'intestazione propria, come cf-aig-authorization. I valori vengono salvati cifrati.",
       "headerName": "Nome dell'intestazione",

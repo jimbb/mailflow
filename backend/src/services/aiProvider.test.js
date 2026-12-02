@@ -543,6 +543,116 @@ describe('API-key provider regression', () => {
   });
 });
 
+// The API connection's model field can list several models, tried in order.
+describe('model fallback list', () => {
+  const listed = (model) => ({
+    enabled: true,
+    provider: AI_PROVIDER_API_KEY,
+    apiKeyConfig: { baseUrl: 'https://api.example/v1', apiKey: 'encrypted:api-secret', model },
+    features: { compose: true, summarize: true },
+  });
+  const noCredit = () => jsonResponse({ error: { message: 'You have insufficient credits (api-secret)' } }, 400);
+  const sentModels = (fetchFn) => fetchFn.mock.calls.map(([, init]) => JSON.parse(init.body).model);
+  const hi = [{ role: 'user', content: 'Hi' }];
+
+  it('stores the list trimmed, without empty entries, and refuses one with no model', async () => {
+    expect(normalizeAiConfig(listed(' primary , ,backup ')).apiKeyConfig.model).toBe('primary,backup');
+    const { provider } = factory();
+    await expect(provider.saveAiConfig(listed(' , '))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('completes with the next model after a 400, in order, and logs no secret', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(noCredit())
+      .mockResolvedValueOnce(jsonResponse({ error: { message: 'down' } }, 503))
+      .mockResolvedValueOnce(jsonResponse({ choices: [{ message: { content: 'from third' } }] }));
+    const { provider } = factory({ initial: listed('first,second,third'), fetchFn });
+
+    await expect(provider.completeText(hi)).resolves.toBe('from third');
+    expect(sentModels(fetchFn)).toEqual(['first', 'second', 'third']);
+    const logged = warn.mock.calls.flat().join(' ');
+    expect(logged).toMatch(/first failed .*400.*trying second/);
+    expect(logged).not.toMatch(/api-secret/);
+    warn.mockRestore();
+  });
+
+  it('falls back on an empty completion, and throws the last error when every model fails', async () => {
+    const empty = () => jsonResponse({ choices: [{ finish_reason: 'length', message: { content: null } }] });
+    const fetchFn = vi.fn().mockResolvedValueOnce(empty()).mockResolvedValueOnce(noCredit());
+    const { provider } = factory({ initial: listed('first,second'), fetchFn });
+    const err = await provider.completeText(hi).catch((e) => e);
+    expect(sentModels(fetchFn)).toEqual(['first', 'second']);
+    expect(err.message).toMatch(/AI provider error \(400\).*insufficient credits/);
+    expect(err.message).not.toMatch(/api-secret/);
+  });
+
+  it('stops the chain when the caller aborts', async () => {
+    const fetchFn = vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    }));
+    const { provider } = factory({ initial: listed('first,second'), fetchFn });
+    const controller = new AbortController();
+    const pending = provider.completeText(hi, { signal: controller.signal }).catch((e) => e);
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+    controller.abort();
+    expect((await pending).message).toMatch(/aborted/);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('streams from the next model when one fails before any text', async () => {
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(noCredit())
+      .mockResolvedValueOnce(sseResponse([completionEvent('from second'), 'data: [DONE]\n\n']));
+    const { provider } = factory({ initial: listed('first,second'), fetchFn });
+    await expect(collect(provider.streamChat(hi))).resolves.toEqual(['from second']);
+    expect(sentModels(fetchFn)).toEqual(['first', 'second']);
+  });
+
+  it('does not switch models once a stream has yielded text', async () => {
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(sseResponse([completionEvent('partial'), 'data: {"error":{"message":"boom"}}\n\n']))
+      .mockResolvedValueOnce(sseResponse([completionEvent('from second'), 'data: [DONE]\n\n']));
+    const { provider } = factory({ initial: listed('first,second'), fetchFn });
+    const chunks = [];
+    const err = await (async () => {
+      for await (const chunk of provider.streamChat(hi)) chunks.push(chunk);
+    })().catch((e) => e);
+    expect(chunks).toEqual(['partial']);
+    expect(err.message).toMatch(/boom/);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not try the next model for a stream the caller aborted', async () => {
+    const fetchFn = vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    }));
+    const { provider } = factory({ initial: listed('first,second'), fetchFn });
+    const controller = new AbortController();
+    const pending = collect(provider.streamChat(hi, { signal: controller.signal })).catch((e) => e);
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(1));
+    controller.abort();
+    expect((await pending).message).toMatch(/aborted/);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('connection-tests every listed model and names the ones that fail', async () => {
+    const ok = () => jsonResponse({ choices: [{ message: { content: 'ok' } }] });
+    const fetchFn = vi.fn().mockResolvedValueOnce(noCredit()).mockResolvedValueOnce(ok());
+    const { provider } = factory({ initial: listed('first,second'), fetchFn });
+    const err = await provider.testAiProvider().catch((e) => e);
+    expect(sentModels(fetchFn)).toEqual(['first', 'second']);
+    expect(err.status).toBe(502);
+    expect(err.expose).toBe(true);
+    expect(err.message).toMatch(/^first: AI provider error \(400\)/);
+    expect(err.message).not.toMatch(/second|api-secret/);
+
+    fetchFn.mockReset().mockResolvedValueOnce(ok()).mockResolvedValueOnce(ok());
+    await expect(provider.testAiProvider()).resolves.toEqual({ ok: true });
+    expect(sentModels(fetchFn)).toEqual(['first', 'second']);
+  });
+});
+
 // #746: extra request headers for a gateway in front of the provider.
 describe('extra request headers', () => {
   const base = {

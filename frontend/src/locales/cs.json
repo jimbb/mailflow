@@ -2261,6 +2261,7 @@
       "apiKeyPh": "U místních poskytovatelů nechte prázdné (např. Ollama)",
       "model": "Model",
       "modelPh": "např. llama3, gpt-4o",
+      "modelHelp": "Více modelů oddělených čárkami se zkouší postupně",
       "extraHeaders": "Další hlavičky požadavku",
       "extraHeadersHelp": "Pro bránu nebo proxy před poskytovatelem, která vyžaduje vlastní hlavičku, například cf-aig-authorization. Hodnoty se ukládají zašifrované.",
       "headerName": "Název hlavičky",

@@ -1743,6 +1743,7 @@
       "apiKeyPh": "Pozostaw puste dla lokalnych dostawców (np. Ollama)",
       "model": "Model AI",
       "modelPh": "np. llama3, gpt-4o",
+      "modelHelp": "Kilka modeli oddzielonych przecinkami jest próbowanych po kolei",
       "extraHeaders": "Dodatkowe nagłówki żądania",
       "extraHeadersHelp": "Dla bramy lub proxy przed dostawcą, które wymagają własnego nagłówka, np. cf-aig-authorization. Wartości są przechowywane w postaci zaszyfrowanej.",
       "headerName": "Nazwa nagłówka",

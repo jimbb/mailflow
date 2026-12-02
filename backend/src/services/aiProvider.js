@@ -6,6 +6,7 @@ import { createRequestSignal, parseJson, readLimited, readSseData, sanitizeText 
 import { completeCodexText, streamCodexResponses } from './openaiCodexResponses.js';
 import { getCodexAccess, getCodexStatus } from './openaiCodexAuth.js';
 import { aiEnabledForNewUser, setAiEnabledForNewUser } from './aiNewUsers.js';
+import { logger } from './logger.js';
 
 export const AI_PROVIDER_API_KEY = 'api-key';
 export const AI_PROVIDER_CHATGPT = 'chatgpt';
@@ -37,6 +38,12 @@ function cleanString(value) {
 
 function normalizeBaseUrl(value) {
   return cleanString(value).replace(/\/+$/, '');
+}
+
+// The API connection's model can be a comma-separated list, tried in order when one fails (out of
+// credit, down). Normalized so an empty entry never reaches the provider and ", " leaves no model.
+function normalizeModelList(value) {
+  return cleanString(value).split(',').map(model => model.trim()).filter(Boolean).join(',');
 }
 
 // Extra request headers for the API-key provider (#746): a gateway in front of the provider can
@@ -87,7 +94,7 @@ export function normalizeAiConfig(raw = {}) {
     apiKeyConfig: {
       baseUrl: normalizeBaseUrl(apiSource.baseUrl),
       apiKey: apiSource.apiKey || null,
-      model: cleanString(apiSource.model),
+      model: normalizeModelList(apiSource.model),
       extraHeaders: normalizeExtraHeaders(apiSource.extraHeaders),
     },
     chatgptConfig: {
@@ -364,10 +371,33 @@ export function createAiProvider({
     return { headers, secrets: [apiKey, ...extra.map(([, value]) => value)] };
   }
 
-  async function completeApiKey(config, messages, { signal, maxTokens, allowEmpty = false } = {}) {
+  function apiKeyModels(config) {
+    return config.apiKeyConfig.model.split(',');
+  }
+
+  // Provider messages are secret-redacted and sanitized, and the routes already log them on a 5xx.
+  function logModelFallback(model, next, error) {
+    logger.warn(`[ai] model ${model} failed (${sanitizeText(error?.message, 200)}); trying ${next}`);
+  }
+
+  // Each listed model in turn until one answers. Any failure moves on, an empty completion too
+  // (the next model may well answer), except the caller aborting, which ends the chain.
+  async function completeApiKey(config, messages, options = {}) {
+    const models = apiKeyModels(config);
+    for (let i = 0; ; i += 1) {
+      try {
+        return await completeApiKeyModel(config, models[i], messages, options);
+      } catch (error) {
+        if (i + 1 >= models.length || options.signal?.aborted) throw error;
+        logModelFallback(models[i], models[i + 1], error);
+      }
+    }
+  }
+
+  async function completeApiKeyModel(config, model, messages, { signal, maxTokens, allowEmpty = false } = {}) {
     const { headers, secrets } = apiKeyRequest(config);
     const body = {
-      model: config.apiKeyConfig.model,
+      model,
       messages,
       ...(Number.isFinite(maxTokens) ? { max_tokens: maxTokens } : {}),
       stream: false,
@@ -407,12 +437,31 @@ export function createAiProvider({
     }
   }
 
-  async function* streamApiKey(config, messages, { signal } = {}) {
+  // The next model is tried only while nothing has been yielded: text already shown cannot be
+  // taken back, so a stream that fails midway fails.
+  async function* streamApiKey(config, messages, options = {}) {
+    const models = apiKeyModels(config);
+    for (let i = 0; ; i += 1) {
+      let emitted = false;
+      try {
+        for await (const delta of streamApiKeyModel(config, models[i], messages, options)) {
+          emitted = true;
+          yield delta;
+        }
+        return;
+      } catch (error) {
+        if (emitted || i + 1 >= models.length || options.signal?.aborted) throw error;
+        logModelFallback(models[i], models[i + 1], error);
+      }
+    }
+  }
+
+  async function* streamApiKeyModel(config, model, messages, { signal } = {}) {
     const { headers, secrets } = apiKeyRequest(config);
     const request = await openProviderRequest(fetchFn, `${config.apiKeyConfig.baseUrl}/chat/completions`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: config.apiKeyConfig.model, messages, stream: true }),
+      body: JSON.stringify({ model, messages, stream: true }),
     }, { signal, timeoutMs: 120_000 });
     try {
       const { response } = request;
@@ -504,11 +553,27 @@ export function createAiProvider({
     // The connection test only needs to prove the endpoint is reachable, the key
     // is accepted, and the model returns a well-formed completion. `allowEmpty`
     // keeps it from failing on reasoning models that spend the small token budget
-    // on reasoning and return empty content (see completeApiKey).
-    await completeText(
-      [{ role: 'user', content: 'Reply with only the word "ok".' }],
-      { maxTokens: 16, allowEmpty: true },
-    );
+    // on reasoning and return empty content (see completeApiKeyModel).
+    const messages = [{ role: 'user', content: 'Reply with only the word "ok".' }];
+    const options = { maxTokens: 16, allowEmpty: true };
+    const config = await requireSelectedConfig();
+    if (config.provider !== AI_PROVIDER_API_KEY) {
+      await completeText(messages, options);
+      return { ok: true };
+    }
+    // Every listed model on its own, so a fallback that does not work shows now rather than
+    // when it is needed; a single model keeps its own error.
+    const models = apiKeyModels(config);
+    const failures = [];
+    for (const model of models) {
+      try {
+        await completeApiKeyModel(config, model, messages, options);
+      } catch (error) {
+        if (models.length === 1) throw error;
+        failures.push(`${model}: ${error.message}`);
+      }
+    }
+    if (failures.length) throw new AiProviderError(failures.join('; '), { status: 502, expose: true });
     return { ok: true };
   }
 
