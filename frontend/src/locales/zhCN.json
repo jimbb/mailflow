@@ -1724,6 +1724,7 @@
       "apiKeyPh": "本地提供商可留空（如 Ollama）",
       "model": "模型",
       "modelPh": "如 llama3、gpt-4o",
+      "modelHelp": "可填写多个模型，用逗号分隔，按顺序尝试",
       "extraHeaders": "额外请求头",
       "extraHeadersHelp": "用于位于服务商前面、需要自己请求头的网关或代理，例如 cf-aig-authorization。值会加密存储。",
       "headerName": "请求头名称",

@@ -1724,6 +1724,7 @@
       "apiKeyPh": "Dejar vacío para proveedores locales (ej. Ollama)",
       "model": "Modelo",
       "modelPh": "ej. llama3, gpt-4o",
+      "modelHelp": "Varios, separados por comas, se prueban en orden",
       "extraHeaders": "Encabezados de solicitud adicionales",
       "extraHeadersHelp": "Para una pasarela o un proxy delante del proveedor que necesite su propio encabezado, como cf-aig-authorization. Los valores se guardan cifrados.",
       "headerName": "Nombre del encabezado",

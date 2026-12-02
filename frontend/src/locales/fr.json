@@ -1724,6 +1724,7 @@
       "apiKeyPh": "Laisser vide pour les fournisseurs locaux (ex. Ollama)",
       "model": "Modèle",
       "modelPh": "ex. llama3, gpt-4o",
+      "modelHelp": "Plusieurs, séparés par des virgules, sont essayés dans l’ordre",
       "extraHeaders": "En-têtes de requête supplémentaires",
       "extraHeadersHelp": "Pour une passerelle ou un proxy placé devant le fournisseur qui exige son propre en-tête, comme cf-aig-authorization. Les valeurs sont stockées chiffrées.",
       "headerName": "Nom de l’en-tête",

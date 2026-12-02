@@ -1642,6 +1642,7 @@
       "apiKeyPh": "Leer lassen für lokale Anbieter (z.B. Ollama)",
       "model": "Modell",
       "modelPh": "z.B. llama3, gpt-4o",
+      "modelHelp": "Mehrere, durch Kommas getrennt, werden der Reihe nach versucht",
       "extraHeaders": "Zusätzliche Anfrage-Header",
       "extraHeadersHelp": "Für ein Gateway oder einen Proxy vor dem Anbieter, der einen eigenen Header braucht, etwa cf-aig-authorization. Die Werte werden verschlüsselt gespeichert.",
       "headerName": "Header-Name",
