@@ -1724,6 +1724,7 @@
       "apiKeyPh": "Deixe em branco para provedores locais (ex.: Ollama)",
       "model": "Modelo",
       "modelPh": "ex.: llama3, gpt-4o",
+      "modelHelp": "Vários, separados por vírgulas, são tentados em ordem",
       "extraHeaders": "Cabeçalhos de requisição adicionais",
       "extraHeadersHelp": "Para um gateway ou proxy na frente do provedor que precise de um cabeçalho próprio, como cf-aig-authorization. Os valores são armazenados criptografados.",
       "headerName": "Nome do cabeçalho",

@@ -1724,6 +1724,7 @@
       "apiKeyPh": "Leave blank for local providers (e.g. Ollama)",
       "model": "Model",
       "modelPh": "e.g. llama3, gpt-4o",
+      "modelHelp": "Several, separated by commas, are tried in order",
       "extraHeaders": "Extra request headers",
       "extraHeadersHelp": "For a gateway or proxy in front of the provider that needs a header of its own, such as cf-aig-authorization. Values are stored encrypted.",
       "headerName": "Header name",
