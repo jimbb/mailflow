@@ -1558,9 +1558,20 @@ describe('Reply with AI', () => {
       }
     });
 
-    test('in a reply, "/" opens Reply with AI; on mobile, the panel sits at the bottom outside the scrollable area', async () => {
+    test('in a reply, "/" opens Reply with AI; on mobile, the panel sits at the bottom and skips --sab while the keyboard is open', async () => {
       const width = window.innerWidth;
+      const height = window.innerHeight;
+      const prevVv = window.visualViewport;
+      const listeners = new Map();
+      const vv = {
+        height: 844,
+        offsetTop: 0,
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
+      };
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 375 });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 844 });
+      Object.defineProperty(window, 'visualViewport', { configurable: true, writable: true, value: vv });
       try {
         await mount({
           accountId: 'acct', isReply: true, subject: 'Re: Artwork', body: '', cc: [],
@@ -1578,9 +1589,25 @@ describe('Reply with AI', () => {
         assert.equal(Boolean(quote.compareDocumentPosition(panel) & window.Node.DOCUMENT_POSITION_FOLLOWING), true, 'mobile AI panel sits below the quoted body');
         assert.equal(panel.parentElement.contains(quote.parentElement), true);
         assert.notEqual(panel.parentElement, quote.parentElement, 'mobile AI panel sits outside the scrollable body container');
+
+        // Keyboard closed: preserves home-indicator --sab bottom inset.
+        assert.match(panel.style.padding, /var\(--sab\)/, 'keeps --sab bottom padding while keyboard is closed');
+
+        // Keyboard open (visualViewport shrinks well past browser chrome): drops --sab inset.
+        vv.height = 500;
+        await React.act(async () => { listeners.get('resize')?.(); });
+        assert.doesNotMatch(panel.style.padding, /var\(--sab\)/, 'drops --sab bottom padding while keyboard is open');
+        assert.equal(panel.style.padding, '10px 16px');
+
+        // Keyboard closes again: restores --sab bottom inset.
+        vv.height = 844;
+        await React.act(async () => { listeners.get('resize')?.(); });
+        assert.match(panel.style.padding, /var\(--sab\)/, 'restores --sab bottom padding once keyboard closes');
       } finally {
         await unmount();
         Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
+        Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: height });
+        Object.defineProperty(window, 'visualViewport', { configurable: true, writable: true, value: prevVv });
       }
     });
 

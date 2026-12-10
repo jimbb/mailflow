@@ -802,6 +802,85 @@ describe('InlineQuickReply', () => {
     assert.equal(instructionBox(), null);
   });
 
+  test('Android input "/" clears the reply box, opens and focuses AI instruction, and Backspace on empty instruction closes it', async (t) => {
+    const { fn } = makeFetchMock();
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fn;
+    t.after(async () => {
+      globalThis.fetch = prevFetch;
+      await React.act(async () => root.render(React.createElement('div')));
+    });
+
+    await React.act(async () => {
+      root.render(React.createElement(InlineQuickReply, { key: 'android-slash', targetMessage: THREAD_A[1], aiEnabled: true, aiReplyEnabled: true }));
+    });
+    await flush(30);
+
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set;
+    const typeAndroidSlash = async () => {
+      await React.act(async () => {
+        setter.call(replyBox(), '/');
+        replyBox().dispatchEvent(new dom.window.InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          data: '/',
+        }));
+      });
+    };
+
+    await typeAndroidSlash();
+    assert.equal(replyBox().value, '', 'Android lone "/" is cleared from the reply box DOM');
+    assert.ok(instructionBox(), 'AI instruction textarea opens');
+    assert.equal(document.activeElement, instructionBox(), 'focus moves to AI instruction textarea');
+
+    // Backspace on non-empty instruction does not close it.
+    await setTextarea(instructionBox(), 'x');
+    await React.act(async () => {
+      instructionBox().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+    });
+    assert.ok(instructionBox(), 'Backspace with text leaves instruction box open');
+
+    // Repeat, modified or composing Backspace on empty instruction does not close it.
+    await setTextarea(instructionBox(), '');
+    for (const opts of [{ repeat: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { isComposing: true }]) {
+      await React.act(async () => {
+        instructionBox().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true, ...opts }));
+      });
+      assert.ok(instructionBox(), `Backspace with ${JSON.stringify(opts)} leaves instruction box open`);
+    }
+
+    // Plain Backspace on empty instruction closes it and refocuses the reply box.
+    let bsEv;
+    await React.act(async () => {
+      bsEv = new dom.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true });
+      instructionBox().dispatchEvent(bsEv);
+    });
+    assert.equal(bsEv.defaultPrevented, true);
+    assert.equal(instructionBox(), null, 'Backspace on empty instruction closes it');
+    assert.equal(document.activeElement, replyBox(), 'focus returns to the reply textarea');
+
+    // A second Android "/" still clears and reopens cleanly.
+    await typeAndroidSlash();
+    assert.equal(replyBox().value, '', 'second Android "/" is also cleared');
+    assert.ok(instructionBox());
+    assert.equal(document.activeElement, instructionBox());
+
+    // Even when the instruction box is already open (so setAiOpen(true) is a no-op),
+    // the reply box is cleared before focus moves away and blurs it.
+    let valueAtBlur = null;
+    const onBlur = (ev) => { valueAtBlur = ev.target.value; };
+    replyBox().addEventListener('blur', onBlur);
+    try {
+      replyBox().focus();
+      await typeAndroidSlash();
+    } finally {
+      replyBox().removeEventListener('blur', onBlur);
+    }
+    assert.equal(valueAtBlur, '', 'reply box value is cleared before focus leaves it');
+    assert.equal(replyBox().value, '');
+    assert.equal(document.activeElement, instructionBox());
+  });
+
   test('AI dropdown menu supports Improve/Shorten/Fix grammar with streaming, Undo, size guard, empty disable, outside click and Escape', async (t) => {
     const aiCalls = [];
     const { fn } = makeFetchMock({
