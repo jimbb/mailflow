@@ -119,8 +119,8 @@ const THREAD_B = [
 const ACCOUNT = {
   id: 'acct-1',
   email_address: 'me@example.com',
-  sender_name: 'Jimmy',
-  signature: '<p>Best,<br>Jimmy</p>',
+  sender_name: 'Alex',
+  signature: '<p>Best,<br>Alex</p>',
   signature_enabled: true,
   aliases: [{ id: 'alias-sales', email: 'sales@example.com', name: 'Sales Team', signature: null }],
 };
@@ -426,7 +426,7 @@ describe('InlineQuickReply', () => {
     let resolveLookup;
     const savedDraftHtml = [
       '<p style="margin:0">Saved server reply</p>',
-      '<div data-mailflow-signature="1" style="margin-top:16px;color:#555;font-size:13px"><p>Best,<br>Jimmy</p></div>',
+      '<div data-mailflow-signature="1" style="margin-top:16px;color:#555;font-size:13px"><p>Best,<br>Alex</p></div>',
       '<div style="border-left:3px solid #ccc"><p>On 2/2/2026, Dave &lt;dave@partner.example&gt; wrote:</p><p>Old msg</p></div>',
     ].join('');
     let lookupMode = 'immediate';
@@ -450,7 +450,7 @@ describe('InlineQuickReply', () => {
             },
             body: {
               html: savedDraftHtml,
-              text: 'Saved server reply\n\n-- \nBest,\nJimmy\n\n---\nOn 2/2/2026, Dave <dave@partner.example> wrote:\n> Old msg',
+              text: 'Saved server reply\n\n-- \nBest,\nAlex\n\n---\nOn 2/2/2026, Dave <dave@partner.example> wrote:\n> Old msg',
               attachments: [],
             },
           }),

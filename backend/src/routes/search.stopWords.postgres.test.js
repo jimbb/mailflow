@@ -110,7 +110,7 @@ describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('stop-word body search 
   });
 
   it('finds a word inside an unspaced CJK run of body text, down to one character', async () => {
-    await database.query(`INSERT INTO messages(id,body_text) VALUES ('cjk','匯豐銀行月結單已經準備好'),
+    await database.query(`INSERT INTO messages(id,body_text) VALUES ('cjk','你的銀行月結單已經準備好'),
       ('cjk-hello','你好世界'), ('kana','会議の資料を送ります'), ('hangul','회의를 시작합니다'), ('cjk-html',NULL);
       INSERT INTO message_search VALUES ('cjk-html','請查閱附件中的月結單')`);
     try {
