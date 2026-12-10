@@ -5,8 +5,8 @@ This is a fork of [maathimself/mailflow](https://github.com/maathimself/mailflow
 runs. `main` is not used.
 
 Each entry names the fork pull request (`#n`, in this repo) and, where one was opened, the
-upstream pull request (`upstream #n`). None of the upstream pull requests has been merged so far,
-so an upgrade to a newer upstream release has to carry every entry over.
+upstream pull request (`upstream #n`). Entries marked "in upstream vX" landed upstream and ship in
+that release, so an upgrade to it drops the fork's copy; every other entry has to be carried over.
 
 Keep this file current: a pull request that adds a feature to this fork adds its entry here.
 
@@ -55,12 +55,12 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   Inbox" (on by default).
 - **Live refresh on Sent replies** (upstream #809). A reply sent from another client refreshes
   the open conversation and the list in place.
-- **Subject heading on the conversation pane** (#13, upstream #847 closed). On desktop the
+- **Subject heading on the conversation pane** (#13, upstream #847, in upstream v4.5.3). On desktop the
   conversation's subject is pinned above the message cards.
-- **Opening a conversation reads all of it** (#7, upstream #829 closed). Opening a conversation
+- **Opening a conversation reads all of it** (#7, upstream #829, in upstream v4.5.2). Opening a conversation
   row marks every unread message in it read, so it no longer comes back unread when the Sent copy
   of a reply arrives.
-- **One row per conversation** (#5 and #6, upstream #823 and #826 closed). A conversation listed
+- **One row per conversation** (#5 and #6, upstream #823 and #826, in upstream v4.5.2). A conversation listed
   twice, after an Undo or under the Unread filter, no longer leaves a ghost row at the top of
   every mailbox.
 - **New mail stays on top of the Unread list while you read** (#10).
@@ -75,7 +75,7 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   `after:`) in the query. The operator highlighting follows the server's search grammar.
 - **Conversations in search results** (upstream #809). With threading on, results are grouped
   into conversations. Setting: "Group search results into conversations" (on by default).
-- **The Unread filter narrows a search** (#11, upstream #837 closed).
+- **The Unread filter narrows a search** (#11, upstream #837, in upstream v4.5.3).
 - **Chinese, Japanese and Korean words inside bodies** (#14, upstream #848). Terms in scripts
   written without spaces match the body by substring, so 月結單 finds 銀行月結單, and a
   single character is a valid term.
@@ -99,7 +99,7 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   reads that as a refusal and backs off, holds at most 3 sessions per Microsoft mailbox, and
   opens a message over the IDLE session when no other session may serve it. `IMAP_RESOLVE_VIA`
   (see `.env.example`) can route `outlook.office365.com` to a chosen Microsoft region.
-- **Gmail session cap** (#3, upstream #805 closed). At most 6 sessions per Gmail mailbox, under
+- **Gmail session cap** (#3, upstream #805, in upstream v4.5.1). At most 6 sessions per Gmail mailbox, under
   Gmail's limit of 15 shared by every client of the account.
 - **Faster threaded inbox**. Index-ordered queries for the default date-sorted threaded list,
   PostgreSQL JIT off on the app's connection pool (complex queries spent seconds compiling), no
