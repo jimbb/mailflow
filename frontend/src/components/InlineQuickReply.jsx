@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
 import { api } from '../utils/api.js';
@@ -20,6 +21,7 @@ import {
 } from '../utils/draftAutosave.js';
 import { aiSenderNote, signatureText } from '../utils/aiSenderNote.js';
 import { buildAiRewritePrompt } from '../utils/aiRewrite.js';
+import { shouldOpenQuickReplyAiOnSlashKey } from '../utils/aiSlashPrompt.js';
 import { extractReplyDraftText, matchQuickReplyDraftMode } from '../utils/quickReplyDraft.js';
 import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
 import { AiReplyIcon, ChevronIcon } from './MessageActions.jsx';
@@ -642,11 +644,15 @@ export default function InlineQuickReply({
     idempotencyKeyRef.current = null;
   };
 
+  const openAiInstruction = () => {
+    flushSync(() => setAiOpen(true));
+    aiInstructionRef.current?.focus();
+  };
+
   const handleAiMenuSelect = (key) => {
     setAiMenuOpen(false);
     if (key === 'reply') {
-      setAiOpen(true);
-      requestAnimationFrame(() => aiInstructionRef.current?.focus());
+      openAiInstruction();
       return;
     }
     void handleAiRewrite(key);
@@ -958,6 +964,13 @@ export default function InlineQuickReply({
       e.preventDefault();
       e.stopPropagation();
       void handleSend();
+    } else if (shouldOpenQuickReplyAiOnSlashKey({
+      enabled: aiEnabled && aiReplyEnabled && !aiBusy && !sending,
+      text: draftText,
+      event: e,
+    })) {
+      e.preventDefault();
+      openAiInstruction();
     } else if (e.key === 'Escape') {
       if (error) {
         e.stopPropagation();
@@ -1200,6 +1213,51 @@ export default function InlineQuickReply({
         </div>
       )}
 
+      <textarea
+        ref={textareaRef}
+        rows={2}
+        value={draftText}
+        disabled={sending}
+        readOnly={aiBusy}
+        placeholder={t('quickReply.placeholder')}
+        aria-label={t('quickReply.placeholder')}
+        onChange={(e) => {
+          // Virtual keyboards on Android report keydown as "Unidentified", so catch a lone "/"
+          // typed into an empty reply box here before committing it to draftText.
+          if (
+            draftText === ''
+            && e.target.value === '/'
+            && e.nativeEvent?.inputType === 'insertText'
+            && aiEnabled && aiReplyEnabled && !aiBusy && !sending
+          ) {
+            e.target.value = '';
+            openAiInstruction();
+            return;
+          }
+          idempotencyKeyRef.current = null;
+          commitDraftText(e.target.value, { markUserTyped: true });
+          if (ai?.status === 'done') setAi(null);
+        }}
+        onKeyDown={handleKeyDown}
+        style={{
+          width: '100%',
+          boxSizing: 'border-box',
+          minHeight: 52,
+          maxHeight: 180,
+          resize: 'none',
+          overflowY: 'auto',
+          background: 'var(--bg-primary)',
+          color: 'var(--text-primary)',
+          border: '1px solid var(--border)',
+          borderRadius: 6,
+          padding: '8px 10px',
+          font: 'inherit',
+          fontSize: 13,
+          lineHeight: 1.45,
+          outline: 'none',
+        }}
+      />
+
       {aiEnabled && aiReplyEnabled && aiOpen && (
         <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6 }}>
           <textarea
@@ -1217,6 +1275,15 @@ export default function InlineQuickReply({
                 e.preventDefault();
                 void handleAiDraft();
               } else if (e.key === 'Escape') {
+                e.stopPropagation();
+                setAiOpen(false);
+                textareaRef.current?.focus();
+              } else if (
+                e.key === 'Backspace' && !aiInstruction && !e.repeat
+                && !e.ctrlKey && !e.metaKey && !e.altKey
+                && !e.nativeEvent?.isComposing && !e.isComposing
+              ) {
+                e.preventDefault();
                 e.stopPropagation();
                 setAiOpen(false);
                 textareaRef.current?.focus();
@@ -1251,39 +1318,6 @@ export default function InlineQuickReply({
           </button>
         </div>
       )}
-
-      <textarea
-        ref={textareaRef}
-        rows={2}
-        value={draftText}
-        disabled={sending}
-        readOnly={aiBusy}
-        placeholder={t('quickReply.placeholder')}
-        aria-label={t('quickReply.placeholder')}
-        onChange={(e) => {
-          idempotencyKeyRef.current = null;
-          commitDraftText(e.target.value, { markUserTyped: true });
-          if (ai?.status === 'done') setAi(null);
-        }}
-        onKeyDown={handleKeyDown}
-        style={{
-          width: '100%',
-          boxSizing: 'border-box',
-          minHeight: 52,
-          maxHeight: 180,
-          resize: 'none',
-          overflowY: 'auto',
-          background: 'var(--bg-primary)',
-          color: 'var(--text-primary)',
-          border: '1px solid var(--border)',
-          borderRadius: 6,
-          padding: '8px 10px',
-          font: 'inherit',
-          fontSize: 13,
-          lineHeight: 1.45,
-          outline: 'none',
-        }}
-      />
 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         {ai ? (
