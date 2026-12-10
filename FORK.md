@@ -1,0 +1,118 @@
+# What this fork adds
+
+This is a fork of [maathimself/mailflow](https://github.com/maathimself/mailflow). The branch
+`body-cache-v4.5.1` is upstream **v4.5.1** plus the changes below, and is the branch this fork
+runs. `main` is not used.
+
+Each entry names the fork pull request (`#n`, in this repo) and, where one was opened, the
+upstream pull request (`upstream #n`). None of the upstream pull requests has been merged so far,
+so an upgrade to a newer upstream release has to carry every entry over.
+
+Keep this file current: a pull request that adds a feature to this fork adds its entry here.
+
+## Compose and AI
+
+- **`/` opens the AI prompt, at the bottom of the composer** (#18, fork only). Typing `/` on an
+  empty line of the rich editor opens the AI prompt instead of typing the character: Reply with
+  AI in a reply, Write draft otherwise. The prompt now sits at the bottom of the composer, above
+  the send bar (and at the bottom of the mobile sheet), not above the editor. Enter generates;
+  Escape, or Backspace on an empty instruction, returns to the editor. The empty editor's
+  placeholder reads "Type / to write with AI…". `/` anywhere else types normally; IME input,
+  HTML-source and plain-text modes are left alone. Code: `frontend/src/utils/aiSlashPrompt.js`.
+- **Write draft takes an instruction** (#4, #18, fork only). Write draft opens an instruction box
+  like Reply with AI, and writes from the instruction, the subject, the recipients and whatever
+  is already typed in the body, keeping every fact from it. Before, it read only the subject and
+  recipients and Apply replaced the typed notes. Improve, Shorten and Fix grammar still run at
+  once. Code: `frontend/src/utils/aiDraft.js`.
+- **Fallback list of AI models** (#12, fork only). The admin API connection's model field takes
+  a comma-separated list, tried in order: a request moves to the next model on an error status,
+  a network error or timeout, or an empty completion (a stream only while nothing has been shown
+  yet). The connection test checks every listed model and names the ones that fail.
+
+## Inline quick reply
+
+- **Quick reply inside the conversation** (upstream #809). A reply box docked at the bottom of
+  the conversation pane: Reply / Reply all, pop-out to the full composer, Ctrl/Cmd+Enter to
+  send, the signature toggle, undo send. Setting: Appearance → Layout → Threading → "Inline
+  quick-reply in conversations" (on by default).
+- **AI in the quick reply** (#8, fork only). The sparkle button writes the reply from the
+  conversation and an instruction, building on what is already typed, with Undo; a menu adds
+  Improve, Shorten and Fix grammar. The instruction is multi-line, sits below the reply box, and
+  opens with `/` typed into an empty reply.
+- **Close button and drafts** (#8, fork only). The quick reply saves to and autosaves into the
+  Drafts folder and loads a reply draft saved earlier. Drafts it cannot represent (with
+  attachments or edited recipients) are left to the full composer.
+- **A sent reply opens in the conversation when it lands** (#9). About 15 s after Send, when the
+  Sent copy syncs, the pane opens that reply's card and scrolls to it, for both the quick reply
+  and the full composer.
+
+## Conversations and the message list
+
+- **Sent conversations in Inbox** (upstream #809). With threading on, conversations you started
+  and your own follow-ups are listed in Inbox. A conversation archived from Inbox in Gmail
+  (All Mail archiving) stays archived instead of coming back through its Sent copy (migration
+  `0078_sent_inbox_dismissed`). Setting: "Show sent conversations in
+  Inbox" (on by default).
+- **Live refresh on Sent replies** (upstream #809). A reply sent from another client refreshes
+  the open conversation and the list in place.
+- **Subject heading on the conversation pane** (#13, upstream #847 closed). On desktop the
+  conversation's subject is pinned above the message cards.
+- **Opening a conversation reads all of it** (#7, upstream #829 closed). Opening a conversation
+  row marks every unread message in it read, so it no longer comes back unread when the Sent copy
+  of a reply arrives.
+- **One row per conversation** (#5 and #6, upstream #823 and #826 closed). A conversation listed
+  twice, after an Undo or under the Unread filter, no longer leaves a ghost row at the top of
+  every mailbox.
+- **New mail stays on top of the Unread list while you read** (#10).
+- **Unread badge holds after a failed count check**. Mail you read no longer comes back on the
+  unread badge when the server refuses the count check that should confirm it; the badge keeps
+  the change and asks again every 15 s for up to 3 minutes.
+
+## Search
+
+- **Filter chips** (#17, upstream #853). Unread, Starred, Attachment and Last 30 days chips under
+  the search box toggle the matching operators (`is:unread`, `is:starred`, `has:attachment`,
+  `after:`) in the query. The operator highlighting follows the server's search grammar.
+- **Conversations in search results** (upstream #809). With threading on, results are grouped
+  into conversations. Setting: "Group search results into conversations" (on by default).
+- **The Unread filter narrows a search** (#11, upstream #837 closed).
+- **Chinese, Japanese and Korean words inside bodies** (#14, upstream #848). Terms in scripts
+  written without spaces match the body by substring, so 月結單 finds 銀行月結單, and a
+  single character is a valid term.
+- **Fast all-account search** (#15 and #16, upstream #848). Body matching goes through indexes,
+  once per query and only over the searched accounts: about 29 s down to about 2 s on a
+  600k-message mailbox, where threaded searches used to hit the 30 s statement timeout. Adds
+  migration `0082_message_search_fts_index` (a GIN index on the first 100k characters of the
+  body text).
+
+## Sync, IMAP and speed
+
+- **Body cache** (fork only). For Gmail, bodies of the last 90 days of mail are fetched in the
+  background, newest first, and progress survives restarts (migration
+  `0071_message_body_attempted_at`). New arrivals are prefetched as they come in (Gmail: up to 5
+  at a time, Purelymail: the newest one), so opening recent mail does not wait on IMAP. Older
+  bodies are still fetched when opened.
+- **Gmail without COMPRESS** (fork only). A throttled Gmail account answers every command slowly
+  for hours; without COMPRESS its login fits the 30 s connect deadline and it keeps syncing.
+- **Outlook / Hotmail session cap** (#1 and #2, upstream #796). Outlook.com refuses logins past
+  its per-mailbox session limit with "User is authenticated but not connected." MailFlow now
+  reads that as a refusal and backs off, holds at most 3 sessions per Microsoft mailbox, and
+  opens a message over the IDLE session when no other session may serve it. `IMAP_RESOLVE_VIA`
+  (see `.env.example`) can route `outlook.office365.com` to a chosen Microsoft region.
+- **Gmail session cap** (#3, upstream #805 closed). At most 6 sessions per Gmail mailbox, under
+  Gmail's limit of 15 shared by every client of the account.
+- **Faster threaded inbox**. Index-ordered queries for the default date-sorted threaded list,
+  PostgreSQL JIT off on the app's connection pool (complex queries spent seconds compiling), no
+  full recount on large mailboxes when more pages exist, and the composer's code loaded when the
+  browser is idle.
+
+## Migrations added by the fork
+
+| File | What |
+|---|---|
+| `0071_message_body_attempted_at.sql` | Body cache checkpoint column and backfill index |
+| `0078_sent_inbox_dismissed.sql` | Sent conversations archived from Inbox (Gmail) |
+| `0082_message_search_fts_index.sql` | GIN index for body search |
+
+Their numbers may match later upstream migrations with other names. That is fine: the runner
+records migrations by file name, not by number.
