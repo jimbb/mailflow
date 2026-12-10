@@ -13,6 +13,11 @@
   <a href="https://mailflow.sh/#roadmap">Roadmap</a>
 </p>
 
+> **This is a fork.** Branch `body-cache-v4.5.1` is upstream MailFlow v4.5.1 plus this fork's
+> own features and fixes: `/` to write with AI, an inline quick reply with AI, a body cache,
+> faster and CJK-aware search, Outlook and Gmail session caps, and more.
+> [FORK.md](FORK.md) lists every change.
+
 ## Licensing
 
 Licensing and paid options:
