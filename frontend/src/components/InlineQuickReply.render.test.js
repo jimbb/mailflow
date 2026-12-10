@@ -740,6 +740,68 @@ describe('InlineQuickReply', () => {
     assert.equal(instructionBox(), null, 'Escape closes instruction textarea');
   });
 
+  test('"/" in an empty reply textarea opens the AI instruction below it; non-empty or AI off inserts normally', async (t) => {
+    const { fn } = makeFetchMock();
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fn;
+    t.after(async () => {
+      globalThis.fetch = prevFetch;
+      await React.act(async () => root.render(React.createElement('div')));
+    });
+
+    await React.act(async () => {
+      root.render(React.createElement(InlineQuickReply, { key: 'slash-on', targetMessage: THREAD_A[1], aiEnabled: true, aiReplyEnabled: true }));
+    });
+    await flush(30);
+
+    // "/" on empty reply box prevents default, keeps reply box empty, opens instruction below it, and focuses it.
+    let slashEv;
+    await React.act(async () => {
+      slashEv = new dom.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      replyBox().dispatchEvent(slashEv);
+    });
+    assert.equal(slashEv.defaultPrevented, true, '"/" is intercepted on an empty reply box');
+    assert.equal(replyBox().value, '', '"/" is not inserted into the reply box');
+    const inst = instructionBox();
+    assert.ok(inst, 'AI instruction textarea opens');
+    assert.equal(document.activeElement, inst, 'focus moves to AI instruction textarea');
+    assert.equal(
+      Boolean(replyBox().compareDocumentPosition(inst) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
+      true,
+      'AI instruction textarea renders below the reply textarea',
+    );
+
+    // Escape closes it and returns focus to the reply textarea.
+    await React.act(async () => {
+      inst.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    assert.equal(instructionBox(), null);
+    assert.equal(document.activeElement, replyBox());
+
+    // Non-empty reply box: "/" is NOT intercepted.
+    await setTextarea(replyBox(), 'Already typing');
+    let nonEmptyEv;
+    await React.act(async () => {
+      nonEmptyEv = new dom.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      replyBox().dispatchEvent(nonEmptyEv);
+    });
+    assert.equal(nonEmptyEv.defaultPrevented, false);
+    assert.equal(instructionBox(), null);
+
+    // AI reply off: "/" on empty box is NOT intercepted.
+    await React.act(async () => {
+      root.render(React.createElement(InlineQuickReply, { key: 'slash-off', targetMessage: THREAD_A[1], aiEnabled: true, aiReplyEnabled: false }));
+    });
+    await flush(20);
+    let offEv;
+    await React.act(async () => {
+      offEv = new dom.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      replyBox().dispatchEvent(offEv);
+    });
+    assert.equal(offEv.defaultPrevented, false);
+    assert.equal(instructionBox(), null);
+  });
+
   test('AI dropdown menu supports Improve/Shorten/Fix grammar with streaming, Undo, size guard, empty disable, outside click and Escape', async (t) => {
     const aiCalls = [];
     const { fn } = makeFetchMock({

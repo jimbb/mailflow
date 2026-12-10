@@ -117,6 +117,7 @@
     "subjectPh": "제목 입력",
     "ccPh": "cc@example.com",
     "bodyPh": "메시지를 작성하세요…",
+    "bodyPhAi": "/를 입력해 AI로 작성…",
     "saveDraft": "임시 저장",
     "savingDraft": "저장 중…",
     "closeDraft": {
@@ -175,6 +176,8 @@
       "aiGenerating": "생성 중…",
       "aiFixGrammar": "문법 수정",
       "aiWriteDraft": "초안 작성",
+      "aiDraftPlaceholder": "이메일에 무엇을 쓸까요? 예: 금요일까지 견적 요청",
+      "aiDraftInstruction": "AI 초안 지시",
       "aiAssist": "AI 어시스트",
       "aiError": "AI 오류: {{message}}",
       "aiReply": "AI로 답장",

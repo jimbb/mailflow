@@ -1414,6 +1414,8 @@ describe('Reply with AI', () => {
     });
   });
 
+  const draftInstructionField = () => document.querySelector('input[aria-label="compose.toolbar.aiDraftInstruction"]');
+
   describe('in a new message', () => {
     before(() => mount({ accountId: 'acct', to: ['Bob <bob@example.invalid>'], cc: [], subject: 'Quote', body: '' }));
     after(() => unmount());
@@ -1424,15 +1426,33 @@ describe('Reply with AI', () => {
       assert.equal(button('compose.toolbar.aiReply'), undefined);
     });
 
-    test('Write draft writes from the subject and recipients, without asking for an instruction', async () => {
+    test('Write draft asks for an instruction, generates from it + subject + recipients, and allows regenerating', async () => {
       const asked = chats.length;
       answer = 'Hi Bob,\n\nCould you send a quote?';
+      if (!button('compose.toolbar.aiWriteDraft')) await openAiMenu();
       await press(button('compose.toolbar.aiWriteDraft'));
       await React.act(async () => {});
-      assert.equal(instructionField(), null);
+      assert.ok(draftInstructionField(), 'Write draft opens the instruction field');
+      assert.equal(document.activeElement, draftInstructionField(), 'focus moves to the draft instruction field');
+      assert.equal(chats.length, asked, 'nothing is sent until the user generates');
+
+      await typeInto(draftInstructionField(), 'ask for pricing by Friday');
+      await click(button('compose.toolbar.aiReplyGenerate'));
+      await React.act(async () => {});
       assert.equal(chats.length, asked + 1);
       assert.match(chats.at(-1)[1].content, /^Subject: Quote\nTo: Bob <bob@example\.invalid>/);
+      assert.match(chats.at(-1)[1].content, /Instruction: ask for pricing by Friday/);
       assert.equal(purposes.at(-1), 'compose');
+      assert.match(document.body.textContent, /Could you send a quote\?/);
+
+      // Instruction stays editable so the user can reword and regenerate.
+      await typeInto(draftInstructionField(), 'make it shorter and include rush delivery');
+      answer = 'Hi Bob,\n\nCan you quote rush delivery by Friday?';
+      await click(button('message.aiRegenerate'));
+      await React.act(async () => {});
+      assert.equal(chats.length, asked + 2);
+      assert.match(chats.at(-1)[1].content, /Instruction: make it shorter and include rush delivery/);
+      assert.match(document.body.textContent, /Can you quote rush delivery by Friday\?/);
     });
   });
 
@@ -1441,12 +1461,143 @@ describe('Reply with AI', () => {
     before(() => mount({ accountId: 'acct', to: ['Bob <bob@example.invalid>'], cc: [], subject: 'Quote', body: '<p>200 units, need it by Friday</p><p>budget 5k</p>' }));
     after(() => unmount());
 
-    test('Write draft writes from what the body already says', async () => {
+    test('Write draft writes from both the instruction and what the body already says', async () => {
       answer = 'Hi Bob,\n\nCould you quote 200 units by Friday?';
       await openAiMenu();
       await press(button('compose.toolbar.aiWriteDraft'));
+      await typeInto(draftInstructionField(), 'keep it polite');
+      await click(button('compose.toolbar.aiReplyGenerate'));
       await React.act(async () => {});
+      assert.match(chats.at(-1)[1].content, /Instruction: keep it polite/);
       assert.match(chats.at(-1)[1].content, /200 units, need it by Friday\nbudget 5k/);
+    });
+  });
+
+  describe('slash prompt, placeholder and bottom panel placement', () => {
+    const pressKey = async (target, key, opts = {}) => {
+      const ev = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...opts });
+      await React.act(async () => { target.dispatchEvent(ev); });
+      await React.act(async () => {});
+      return ev;
+    };
+
+    test('placeholder advertises "/" when AI is on, and typing "/" on an empty paragraph opens draft mode and handles Enter/Escape/Backspace/Apply focus', async () => {
+      await mount({
+        accountId: 'acct', to: ['Bob <bob@example.invalid>'], cc: [], subject: 'Quote', body: '',
+        quotedBodyHtml: '<div data-test-quote="">Long quoted history</div>',
+      });
+      try {
+        const pm = document.querySelector('.ProseMirror');
+        const editor = pm.editor;
+        assert.equal(pm.querySelector('p')?.getAttribute('data-placeholder'), 'compose.bodyPhAi');
+
+        // Put two non-empty paragraphs around a middle empty paragraph and place the caret in it.
+        await React.act(async () => {
+          editor.commands.setContent('<p>First</p><p></p><p>Last</p>');
+          // Pos 8 sits inside the middle empty <p>: <p>(1)First(6)</p>(7)<p>(8)</p>(9)<p>(10)Last...
+          editor.commands.setTextSelection(8);
+        });
+        const caretPos = editor.state.selection.from;
+        assert.equal(editor.state.selection.$from.parent.content.size, 0, 'precondition: caret is in the empty middle paragraph');
+
+        // Typing "/" on an empty paragraph opens draft mode without inserting "/".
+        const slashEv = await pressKey(pm, '/');
+        assert.equal(slashEv.defaultPrevented, true, '"/" is intercepted, not inserted');
+        assert.equal(editor.getHTML(), '<p>First</p><p></p><p>Last</p>', 'no "/" was inserted into the editor');
+        assert.ok(draftInstructionField(), 'opens in draft mode for a new message');
+        assert.equal(document.activeElement, draftInstructionField(), 'focus lands in the instruction field');
+
+        // Bottom placement on desktop: AI panel sits outside the scrollable body, after quoted text, above the Send footer.
+        const panel = document.querySelector('[data-compose-ai-panel]');
+        const quote = document.querySelector('[data-test-quote]');
+        const sendBtn = button('compose.send');
+        assert.ok(panel && quote && sendBtn);
+        assert.equal(Boolean(quote.compareDocumentPosition(panel) & window.Node.DOCUMENT_POSITION_FOLLOWING), true, 'AI panel is below the quoted body');
+        assert.equal(Boolean(panel.compareDocumentPosition(sendBtn) & window.Node.DOCUMENT_POSITION_FOLLOWING), true, 'AI panel is above the footer Send button');
+        assert.equal(panel.parentElement.contains(quote.parentElement), true);
+        assert.notEqual(panel.parentElement, quote.parentElement, 'AI panel is outside the scrollable body container');
+
+        // Backspace on non-empty instruction does NOT close the panel.
+        await typeInto(draftInstructionField(), 'a');
+        await pressKey(draftInstructionField(), 'Backspace');
+        assert.ok(draftInstructionField(), 'Backspace with text leaves the panel open');
+
+        // Backspace on empty instruction closes the panel and returns focus to the editor at the caret.
+        await typeInto(draftInstructionField(), '');
+        await pressKey(draftInstructionField(), 'Backspace');
+        assert.equal(draftInstructionField(), null, 'Backspace on empty instruction closes the panel');
+        assert.equal(document.activeElement, pm, 'focus returns to the editor');
+        assert.equal(editor.state.selection.from, caretPos, 'caret stays at the same position');
+
+        // Reopen with "/", then Escape closes and returns focus to the editor at the caret.
+        await pressKey(pm, '/');
+        assert.ok(draftInstructionField());
+        await pressKey(draftInstructionField(), 'Escape');
+        assert.equal(draftInstructionField(), null, 'Escape closes the panel');
+        assert.equal(document.activeElement, pm, 'Escape returns focus to the editor');
+        assert.equal(editor.state.selection.from, caretPos, 'caret stays at the same position after Escape');
+
+        // Typing "/" in a non-empty paragraph does NOT open the panel.
+        await React.act(async () => { editor.commands.setTextSelection(3); });
+        const nonEmptyEv = await pressKey(pm, '/');
+        assert.equal(nonEmptyEv.defaultPrevented, false, '"/" in a non-empty paragraph is not intercepted');
+        assert.equal(draftInstructionField(), null);
+
+        // Reopen on the empty paragraph, Enter generates, and Apply puts focus back in the editor.
+        await React.act(async () => { editor.commands.setTextSelection(caretPos); });
+        await pressKey(pm, '/');
+        await typeInto(draftInstructionField(), 'write a short note');
+        answer = 'Hi Bob,\n\nShort note.';
+        await pressKey(draftInstructionField(), 'Enter');
+        assert.match(document.body.textContent, /Short note\./);
+        await click(button('compose.toolbar.aiApply'));
+        assert.equal(draftInstructionField(), null, 'Apply closes the panel');
+        assert.equal(document.activeElement, pm, 'Apply puts focus back in the editor');
+      } finally {
+        await unmount();
+      }
+    });
+
+    test('in a reply, "/" opens Reply with AI; on mobile, the panel sits at the bottom outside the scrollable area', async () => {
+      const width = window.innerWidth;
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 375 });
+      try {
+        await mount({
+          accountId: 'acct', isReply: true, subject: 'Re: Artwork', body: '', cc: [],
+          to: [ANA], originalFrom: [ANA], inReplyTo: '<m3@example.invalid>',
+          quotedBodyHtml: '<div data-test-mobile-quote="">Quoted text</div>',
+        });
+        const pm = document.querySelector('.ProseMirror');
+        await pressKey(pm, '/');
+        assert.ok(instructionField(), 'in a reply with summaries on, "/" opens Reply with AI');
+        assert.equal(document.activeElement, instructionField());
+
+        const panel = document.querySelector('[data-compose-ai-panel]');
+        const quote = document.querySelector('[data-test-mobile-quote]');
+        assert.ok(panel && quote);
+        assert.equal(Boolean(quote.compareDocumentPosition(panel) & window.Node.DOCUMENT_POSITION_FOLLOWING), true, 'mobile AI panel sits below the quoted body');
+        assert.equal(panel.parentElement.contains(quote.parentElement), true);
+        assert.notEqual(panel.parentElement, quote.parentElement, 'mobile AI panel sits outside the scrollable body container');
+      } finally {
+        await unmount();
+        Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
+      }
+    });
+
+    test('when AI is off, placeholder stays normal and "/" does not open the panel', async () => {
+      const prevStatus = api.ai.status;
+      api.ai.status = async () => ({ enabled: false, features: { compose: false, summarize: false } });
+      try {
+        await mount({ accountId: 'acct', to: ['Bob <bob@example.invalid>'], cc: [], subject: 'Plain', body: '' });
+        const pm = document.querySelector('.ProseMirror');
+        assert.equal(pm.querySelector('p')?.getAttribute('data-placeholder'), 'compose.bodyPh');
+        const ev = await pressKey(pm, '/');
+        assert.equal(ev.defaultPrevented, false);
+        assert.equal(document.querySelector('[data-compose-ai-panel]'), null);
+      } finally {
+        await unmount();
+        api.ai.status = prevStatus;
+      }
     });
   });
 });
@@ -1681,6 +1832,9 @@ describe('AI writing actions and the signature toggle', () => {
       const draft = [...document.querySelectorAll('button')].find(b => b.textContent === 'compose.toolbar.aiWriteDraft');
       assert.ok(draft, 'precondition: the AI menu opened');
       await mouseDown(draft);
+      const generate = [...document.querySelectorAll('button')].find(b => b.textContent === 'compose.toolbar.aiReplyGenerate');
+      assert.ok(generate, 'precondition: Write draft opened the instruction panel');
+      await React.act(async () => { generate.click(); });
       await React.act(async () => {});
       assert.equal(chats.length, 1, 'one request went to the model');
       return chats[0][0].content;
