@@ -1230,6 +1230,7 @@ export default function InlineQuickReply({
             && e.nativeEvent?.inputType === 'insertText'
             && aiEnabled && aiReplyEnabled && !aiBusy && !sending
           ) {
+            e.target.value = '';
             openAiInstruction();
             return;
           }
@@ -1274,6 +1275,15 @@ export default function InlineQuickReply({
                 e.preventDefault();
                 void handleAiDraft();
               } else if (e.key === 'Escape') {
+                e.stopPropagation();
+                setAiOpen(false);
+                textareaRef.current?.focus();
+              } else if (
+                e.key === 'Backspace' && !aiInstruction && !e.repeat
+                && !e.ctrlKey && !e.metaKey && !e.altKey
+                && !e.nativeEvent?.isComposing && !e.isComposing
+              ) {
+                e.preventDefault();
                 e.stopPropagation();
                 setAiOpen(false);
                 textareaRef.current?.focus();

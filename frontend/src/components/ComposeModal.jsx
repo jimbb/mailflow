@@ -584,6 +584,10 @@ export default function ComposeModal() {
   const [viewportHeight, setViewportHeight] = useState(
     () => window.visualViewport?.height ?? window.innerHeight
   );
+  // While the soft keyboard is up, visualViewport.height already stops at its top, whereas iOS
+  // keeps --sab at the home-indicator inset (~34px). Skip --sab once the viewport shrinks past
+  // browser-chrome height (>120px) so no empty band sits between the AI panel and the keyboard.
+  const mobileKeyboardOpen = isMobile && (window.innerHeight - viewportHeight) > 120;
   const composePanelRef = useRef(null);
   useEffect(() => {
     if (!isMobile) return;
@@ -2870,6 +2874,7 @@ export default function ComposeModal() {
         {aiPanel && !plaintextEmail && !htmlMode && (
           <ComposeAiPanel
             mobile
+            keyboardOpen={mobileKeyboardOpen}
             panel={aiPanel}
             inputRef={aiInstructionRef}
             onInstructionChange={instruction => setAiPanel(p => p ? { ...p, instruction } : p)}
@@ -3948,7 +3953,7 @@ function ColorMenuSection({ title, colors, activeColor, onColor, onClear, clearL
 // The AI's suggestion at the bottom of the composer, with Apply and Dismiss once it is ready. For
 // "Reply with AI" and "Write draft" it also holds the instruction, which stays editable so the
 // draft can be asked for again in other words.
-function ComposeAiPanel({ panel, mobile = false, inputRef, onInstructionChange, onGenerate, onApply, onClose }) {
+function ComposeAiPanel({ panel, mobile = false, keyboardOpen = false, inputRef, onInstructionChange, onGenerate, onApply, onClose }) {
   const { t } = useTranslation();
   const busy = panel.status === 'reading' || panel.status === 'generating';
   const buttonBase = mobile
@@ -3970,7 +3975,9 @@ function ComposeAiPanel({ panel, mobile = false, inputRef, onInstructionChange, 
         flexShrink: 0,
         borderTop: '1px solid var(--border-subtle)',
         background: 'var(--bg-secondary)',
-        padding: mobile ? '10px 16px calc(10px + var(--sab))' : '10px 14px',
+        padding: mobile
+          ? (keyboardOpen ? '10px 16px' : '10px 16px calc(10px + var(--sab))')
+          : '10px 14px',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
