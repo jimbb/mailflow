@@ -167,7 +167,7 @@ describe('freeTextTermCondition (oversized-body crash hotfix)', () => {
     expect(freeTextTermCondition(3, 4, true)).toContain('ms.body_text ILIKE $3');
     expect(freeTextTermCondition(3, 4, true)).not.toContain('to_tsvector'); // one body scan, not two
     expect(freeTextTermCondition(3, 4)).not.toContain('body_text ILIKE');
-    for (const term of ['月結單', '錢', 'の', '회의', 'HSBC月結單']) expect(UNSPACED_SCRIPT_RE.test(term), term).toBe(true);
+    for (const term of ['月結單', '錢', 'の', '회의', 'ABC月結單']) expect(UNSPACED_SCRIPT_RE.test(term), term).toBe(true);
     for (const term of ['invoice', 'café', 'Привет']) expect(UNSPACED_SCRIPT_RE.test(term), term).toBe(false);
   });
   it('keeps the body lookups to the searched accounts when given their parameter', () => {
