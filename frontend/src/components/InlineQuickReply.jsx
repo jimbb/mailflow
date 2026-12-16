@@ -21,7 +21,7 @@ import {
 } from '../utils/draftAutosave.js';
 import { aiSenderNote, signatureText } from '../utils/aiSenderNote.js';
 import { buildAiRewritePrompt } from '../utils/aiRewrite.js';
-import { shouldOpenQuickReplyAiOnSlashKey } from '../utils/aiSlashPrompt.js';
+import { isEmptyLineAt, shouldOpenQuickReplyAiOnSlashKey } from '../utils/aiSlashPrompt.js';
 import { extractReplyDraftText, matchQuickReplyDraftMode } from '../utils/quickReplyDraft.js';
 import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
 import { AiReplyIcon, ChevronIcon } from './MessageActions.jsx';
@@ -967,6 +967,8 @@ export default function InlineQuickReply({
     } else if (shouldOpenQuickReplyAiOnSlashKey({
       enabled: aiEnabled && aiReplyEnabled && !aiBusy && !sending,
       text: draftText,
+      selectionStart: e.currentTarget.selectionStart,
+      selectionEnd: e.currentTarget.selectionEnd,
       event: e,
     })) {
       e.preventDefault();
@@ -1219,18 +1221,21 @@ export default function InlineQuickReply({
         value={draftText}
         disabled={sending}
         readOnly={aiBusy}
-        placeholder={t('quickReply.placeholder')}
+        placeholder={t(aiEnabled && aiReplyEnabled ? 'compose.bodyPhAi' : 'quickReply.placeholder')}
         aria-label={t('quickReply.placeholder')}
         onChange={(e) => {
-          // Virtual keyboards on Android report keydown as "Unidentified", so catch a lone "/"
-          // typed into an empty reply box here before committing it to draftText.
+          // Virtual keyboards on Android report keydown as "Unidentified", so catch a "/" typed
+          // on an empty line here before committing it to draftText.
+          const at = e.target.selectionStart - 1;
           if (
-            draftText === ''
-            && e.target.value === '/'
-            && e.nativeEvent?.inputType === 'insertText'
+            e.nativeEvent?.inputType === 'insertText'
+            && at >= 0
+            && e.target.value === draftText.slice(0, at) + '/' + draftText.slice(at)
+            && isEmptyLineAt(draftText, at)
             && aiEnabled && aiReplyEnabled && !aiBusy && !sending
           ) {
-            e.target.value = '';
+            e.target.value = draftText;
+            e.target.setSelectionRange(at, at);
             openAiInstruction();
             return;
           }
