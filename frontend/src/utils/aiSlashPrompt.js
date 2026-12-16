@@ -1,6 +1,6 @@
 // "/" shortcut for opening the composer's AI prompt, Gmail "Help me write" style.
 // Triggers only when compose AI is enabled and the caret sits in an empty top-level paragraph
-// (or an empty quick-reply textarea), so "/" anywhere else still types normally.
+// (or an empty line of the quick-reply textarea), so "/" anywhere else still types normally.
 
 export function isEmptyParagraphSelection(state) {
   const selection = state?.selection;
@@ -30,8 +30,15 @@ export function shouldOpenAiOnSlashText({ enabled, state, from, to, text, compos
   return Boolean(enabled) && !composing && text === '/' && from === to && isEmptyParagraphSelection(state);
 }
 
-export function shouldOpenQuickReplyAiOnSlashKey({ enabled, text, event }) {
-  return Boolean(enabled) && text === '' && isSlashKeyEvent(event);
+// The caret, with nothing selected, sits on an empty line of a plain-text value.
+export function isEmptyLineAt(text, start, end = start) {
+  return start === end
+    && (start === 0 || text[start - 1] === '\n')
+    && (start === text.length || text[start] === '\n');
+}
+
+export function shouldOpenQuickReplyAiOnSlashKey({ enabled, text, selectionStart = text.length, selectionEnd = selectionStart, event }) {
+  return Boolean(enabled) && isSlashKeyEvent(event) && isEmptyLineAt(text, selectionStart, selectionEnd);
 }
 
 // ProseMirror editorProps handlers for the rich composer. Both handleKeyDown (desktop and

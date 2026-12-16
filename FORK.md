@@ -38,7 +38,8 @@ Keep this file current: a pull request that adds a feature to this fork adds its
 - **AI in the quick reply** (#8, fork only). The sparkle button writes the reply from the
   conversation and an instruction, building on what is already typed, with Undo; a menu adds
   Improve, Shorten and Fix grammar. The instruction is multi-line, sits below the reply box, and
-  opens with `/` typed into an empty reply.
+  opens with `/` typed on an empty line of the reply (#22), as in the composer, whose hint the
+  empty reply box shows.
 - **Close button and drafts** (#8, fork only). The quick reply saves to and autosaves into the
   Drafts folder and loads a reply draft saved earlier. Drafts it cannot represent (with
   attachments or edited recipients) are left to the full composer.

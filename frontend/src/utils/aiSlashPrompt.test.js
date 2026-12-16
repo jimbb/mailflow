@@ -109,6 +109,18 @@ describe('shouldOpenQuickReplyAiOnSlashKey', () => {
     assert.equal(shouldOpenQuickReplyAiOnSlashKey({ enabled: false, text: '', event: slash }), false);
     assert.equal(shouldOpenQuickReplyAiOnSlashKey({ enabled: true, text: '', event: makeKeyEvent({ key: 'a' }) }), false);
   });
+
+  test('opens on any empty line of a reply already started, as the composer does', () => {
+    const slash = makeKeyEvent();
+    const text = 'Hi Sam,\n\nThanks.\n';
+    const open = (selectionStart, selectionEnd) => shouldOpenQuickReplyAiOnSlashKey({ enabled: true, text, selectionStart, selectionEnd, event: slash });
+    assert.equal(open(8), true, 'blank line between paragraphs');
+    assert.equal(open(text.length), true, 'new line at the end');
+    assert.equal(open(7), false, 'end of a line with text');
+    assert.equal(open(9), false, 'start of a line with text');
+    assert.equal(open(0, 7), false, 'a selection');
+    assert.equal(shouldOpenQuickReplyAiOnSlashKey({ enabled: true, text: 'Hi Sam,\n', event: slash }), true, 'caret defaults to the end');
+  });
 });
 
 describe('createAiSlashHandlers', () => {

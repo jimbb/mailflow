@@ -788,6 +788,21 @@ describe('InlineQuickReply', () => {
     assert.equal(nonEmptyEv.defaultPrevented, false);
     assert.equal(instructionBox(), null);
 
+    // An empty line of a reply already started: "/" opens the instruction, the text stays.
+    await setTextarea(replyBox(), 'Hi Sam,\n\nThanks.');
+    replyBox().setSelectionRange(8, 8);
+    let lineEv;
+    await React.act(async () => {
+      lineEv = new dom.window.KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true });
+      replyBox().dispatchEvent(lineEv);
+    });
+    assert.equal(lineEv.defaultPrevented, true, '"/" is intercepted on an empty line');
+    assert.equal(replyBox().value, 'Hi Sam,\n\nThanks.');
+    assert.ok(instructionBox(), 'AI instruction textarea opens');
+    await React.act(async () => {
+      instructionBox().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+
     // AI reply off: "/" on empty box is NOT intercepted.
     await React.act(async () => {
       root.render(React.createElement(InlineQuickReply, { key: 'slash-off', targetMessage: THREAD_A[1], aiEnabled: true, aiReplyEnabled: false }));
@@ -879,6 +894,30 @@ describe('InlineQuickReply', () => {
     assert.equal(valueAtBlur, '', 'reply box value is cleared before focus leaves it');
     assert.equal(replyBox().value, '');
     assert.equal(document.activeElement, instructionBox());
+
+    // A reply already started: "/" on a new empty line opens the instruction and keeps the
+    // text; "/" right after text is typed as usual.
+    const typeAndroid = async (value) => {
+      await React.act(async () => {
+        setter.call(replyBox(), value);
+        replyBox().dispatchEvent(new dom.window.InputEvent('input', { bubbles: true, inputType: 'insertText', data: '/' }));
+      });
+    };
+    await React.act(async () => {
+      instructionBox().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    await setTextarea(replyBox(), 'Hi Sam,\n');
+    await typeAndroid('Hi Sam,\n/');
+    assert.equal(replyBox().value, 'Hi Sam,\n', '"/" on an empty line is not inserted');
+    assert.equal(replyBox().selectionStart, 8, 'caret stays on the empty line');
+    assert.equal(document.activeElement, instructionBox());
+    await React.act(async () => {
+      instructionBox().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    await setTextarea(replyBox(), 'Hi Sam,');
+    await typeAndroid('Hi Sam,/');
+    assert.equal(replyBox().value, 'Hi Sam,/', '"/" after text is typed');
+    assert.equal(instructionBox(), null);
   });
 
   test('AI dropdown menu supports Improve/Shorten/Fix grammar with streaming, Undo, size guard, empty disable, outside click and Escape', async (t) => {
