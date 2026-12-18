@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   sniffPreview, nextZoom, fitScale, canvasPixelRatio, printDocumentHtml, passwordReason,
 } from '../utils/attachmentPreview.js';
+import { deliverFile } from '../utils/fileDownload.js';
 
 // Full-screen preview of a message's PDF and image attachments, with Download and Print, so a
 // boleto or a photo can be read without saving a copy to the computer first.
@@ -116,7 +117,7 @@ export default function AttachmentViewer({ messageId, attachments, startIndex = 
 
   const download = useCallback(() => {
     if (!att) return;
-    if (file.bytes) saveBytes(file.bytes, att.filename, file.preview?.type);
+    if (file.bytes) saveBytes(file.bytes, att.filename, file.preview?.type || att.type);
     else onDownloadFallback?.(att);
   }, [att, file, onDownloadFallback]);
 
@@ -591,14 +592,9 @@ function releasePage(canvasHost, textLayer) {
 }
 
 function saveBytes(bytes, filename, type) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: type || 'application/octet-stream' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename || '';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  const mimeType = type || 'application/octet-stream';
+  const blob = new Blob([bytes], { type: mimeType });
+  void deliverFile(blob, filename || '', { fallbackType: mimeType });
 }
 
 // Prints the given images, one per sheet, from a hidden same-origin frame: no pop-up to be

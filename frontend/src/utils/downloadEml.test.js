@@ -55,4 +55,30 @@ describe('downloadEml', () => {
   it('does nothing without a document (non-browser context)', () => {
     assert.equal(downloadEml('msg-1', null), false);
   });
+
+  it('fetches and shares via Web Share in an iOS standalone PWA', async () => {
+    const doc = fakeDocument();
+    const shared = [];
+    const fetched = [];
+    const nav = {
+      standalone: true,
+      canShare: () => true,
+      share: async (payload) => { shared.push(payload); },
+    };
+    const fetchImpl = async (url) => {
+      fetched.push(url);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'attachment; filename="weekly-report.eml"' },
+        blob: async () => new Blob(['From: sender@example.invalid\r\n'], { type: 'message/rfc822' }),
+      };
+    };
+    assert.equal(downloadEml('msg-1', doc, { nav, fetchImpl }), true);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(fetched, ['/api/mail/messages/msg-1/raw.eml']);
+    assert.equal(shared.length, 1);
+    assert.equal(shared[0].files[0].name, 'weekly-report.eml');
+    assert.deepEqual(doc.events, [], 'must not navigate an anchor in standalone PWA');
+  });
 });
