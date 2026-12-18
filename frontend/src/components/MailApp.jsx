@@ -33,6 +33,7 @@ import { openScheduledView } from '../utils/scheduledCompose.js';
 import { openSentMessage } from '../utils/openSentMessage.js';
 import { descaleCss } from '../utils/uiScaleCss.js';
 import { prefetchedOr } from '../utils/bootPrefetch.js';
+import { readViewSnapshot, saveViewSnapshot } from '../utils/viewSession.js';
 
 // Opens the Scheduled view at one message, highlighted (a notification link or a toast's Open).
 function openScheduledMessage(id) {
@@ -77,6 +78,10 @@ export default function MailApp() {
   const syncInterval = useStore(s => s.syncInterval);
   const autoLockMinutes = useStore(s => s.autoLockMinutes);
   const lockScreen = useStore(s => s.lockScreen);
+  const userId = useStore(s => s.user?.id ?? null);
+  const selectedFolder = useStore(s => s.selectedFolder);
+  const searchQuery = useStore(s => s.searchQuery);
+  const viewRestoreSettledRef = useRef(false);
 
   // An archive, move or other action still in its undo window goes to the server when the tab
   // closes or reloads (keepalive, so the request outlives the page), and before the screen locks,
@@ -84,7 +89,20 @@ export default function MailApp() {
   useEffect(() => {
     // A page kept in the back-forward cache comes back with the Undo toasts of the actions just
     // sent; their Undo refuses (releaseUndoable says they are no longer pending).
-    const onHide = () => { setPageClosing(true); flushUndoables(); };
+    const onHide = () => {
+      setPageClosing(true);
+      flushUndoables();
+      const s = useStore.getState();
+      if (viewRestoreSettledRef.current && s.user?.id && !s.isLocked) {
+        saveViewSnapshot({
+          userId: s.user.id,
+          selectedAccountId: s.selectedAccountId,
+          selectedFolder: s.selectedFolder,
+          searchQuery: s.searchQuery,
+          selectedMessageId: s.selectedMessageId,
+        });
+      }
+    };
     const onShow = () => setPageClosing(false);
     window.addEventListener('pagehide', onHide);
     window.addEventListener('pageshow', onShow);
@@ -95,6 +113,21 @@ export default function MailApp() {
       window.removeEventListener('mailflow:will-lock', flushUndoables);
     };
   }, []);
+
+  // Keep the active search query and open message id persisted across same-session reloads
+  // (e.g. an iOS standalone PWA reloading "/" after leaving a fallback file view or returning
+  // from another app). Waits until the on-load restore pass settles so mount's empty initial
+  // state never wipes the snapshot before it is read.
+  useEffect(() => {
+    if (!viewRestoreSettledRef.current || !userId || useStore.getState().isLocked) return;
+    saveViewSnapshot({
+      userId,
+      selectedAccountId,
+      selectedFolder,
+      searchQuery,
+      selectedMessageId,
+    });
+  }, [userId, selectedAccountId, selectedFolder, searchQuery, selectedMessageId]);
 
   // Auto-lock after inactivity (#235). MailApp only mounts while unlocked, so this
   // timer runs only when unlocked; hitting the timeout locks and unmounts this tree.
@@ -380,7 +413,9 @@ export default function MailApp() {
   }, [openPendingDeepLink]);
 
   // On load: open a deep-linked message from ?m= (Chromium honors openWindow) or a
-  // stored id, plus any target the SW persisted for a notification tap.
+  // stored id, plus any target the SW persisted for a notification tap. When no explicit
+  // deep link is present, restore the active search and open message from this session's
+  // snapshot so a reload returns the user to where they were.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const scheduledId = scheduledLinkId(window.location.href);
@@ -394,8 +429,73 @@ export default function MailApp() {
       history.replaceState(null, '', window.location.pathname);
       openDeepLinkMessage(deepLinkId);
     }
-    consumePendingDeepLink();
-  }, [openDeepLinkMessage, consumePendingDeepLink]);
+    const hasUrlTarget = Boolean(scheduledId || deepLinkId || params.get('mailto'));
+    const bootState = useStore.getState();
+    const snapshot = !hasUrlTarget && bootState.user?.id && !bootState.isLocked
+      ? readViewSnapshot(bootState.user.id, {
+          selectedAccountId: bootState.selectedAccountId,
+          selectedFolder: bootState.selectedFolder,
+        })
+      : null;
+    let cancelled = false;
+    const finishRestore = () => {
+      if (cancelled) return;
+      viewRestoreSettledRef.current = true;
+      const cur = useStore.getState();
+      if (cur.user?.id && !cur.isLocked) {
+        saveViewSnapshot({
+          userId: cur.user.id,
+          selectedAccountId: cur.selectedAccountId,
+          selectedFolder: cur.selectedFolder,
+          searchQuery: cur.searchQuery,
+          selectedMessageId: cur.selectedMessageId,
+        });
+      }
+    };
+    takePendingDeepLink().then(async (url) => {
+      if (cancelled) return;
+      if (url) {
+        openPendingDeepLink(url);
+        finishRestore();
+        return;
+      }
+      if (!snapshot) {
+        finishRestore();
+        return;
+      }
+      const cur = useStore.getState();
+      if (!cur.user?.id || cur.user.id !== bootState.user.id || cur.isLocked) {
+        finishRestore();
+        return;
+      }
+      const expectedAccount = cur.selectedAccountId ?? null;
+      const expectedFolder = cur.selectedFolder;
+      if (snapshot.searchQuery && !cur.searchQuery) {
+        cur.setSearchQuery(snapshot.searchQuery);
+      }
+      const expectedSearch = useStore.getState().searchQuery;
+      if (snapshot.selectedMessageId && !cur.selectedMessageId) {
+        try {
+          const msg = await api.resolveMessage(snapshot.selectedMessageId);
+          const latest = useStore.getState();
+          if (
+            !cancelled
+            && latest.user?.id === bootState.user.id
+            && !latest.isLocked
+            && !latest.selectedMessageId
+            && (latest.selectedAccountId ?? null) === expectedAccount
+            && latest.selectedFolder === expectedFolder
+            && latest.searchQuery === expectedSearch
+          ) {
+            latest.setThreadMessages(`__dl_${msg.id}`, [msg]);
+            setSelectedMessage(msg.id);
+          }
+        } catch { /* message deleted or inaccessible — stay on the restored list/search */ }
+      }
+      finishRestore();
+    });
+    return () => { cancelled = true; };
+  }, [openDeepLinkMessage, openPendingDeepLink, setSelectedMessage]);
 
   // A notification tap that returns to a backgrounded app (the achievable iOS case)
   // fires visibilitychange; the SW also nudges via postMessage. Both consume the

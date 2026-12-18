@@ -317,6 +317,7 @@
     "allowSender": "始终允许来自 {{email}} 的图片",
     "allowDomain": "始终允许来自 @{{domain}} 的图片",
     "downloading": "下载中…",
+    "tapToSave": "点击保存",
     "attachmentRisk": {
       "block": "危险文件类型（.{{ext}}）— 可能在您的电脑上运行代码",
       "warn": "有风险的文件类型（.{{ext}}）— 可能包含宏或伪造的登录页面",

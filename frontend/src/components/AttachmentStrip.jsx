@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import AttachmentViewer from './AttachmentViewer.jsx';
 import { classifyAttachmentRisk } from '../utils/attachmentRisk.js';
 import { previewKind } from '../utils/attachmentPreview.js';
 import { fileIcon, formatBytes } from '../utils/attachmentUi.jsx';
+import {
+  deliverFile, filenameFromDisposition, isStandaloneIosPwa, sharePreparedFile,
+} from '../utils/fileDownload.js';
 
 // riskArmed value for the "Download all" link. A Symbol, so no attachment part can ever equal it.
 const DOWNLOAD_ALL = Symbol('download-all');
@@ -20,10 +23,17 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
   const { t } = useTranslation();
   const [riskArmed, setRiskArmed] = useState(null);
   const [downloadingPart, setDownloadingPart] = useState(null);
+  const [pendingShare, setPendingShare] = useState(null);
   const [viewerStart, setViewerStart] = useState(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const list = attachments || [];
   const previewable = list.filter(att => previewKind(att));
+  const standaloneIos = isStandaloneIosPwa();
   // "Download all" hands over every file at once, so it asks first whenever one of them would. While
   // it does, the link has no href, so a right-click "Save link as", a middle click or a long press has
   // nothing to fetch; the confirming click starts the download itself.
@@ -31,9 +41,42 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
     ['block', 'warn'].includes(classifyAttachmentRisk(att.filename, att.type).level));
   const downloadAllArmed = riskArmed === DOWNLOAD_ALL;
   const downloadAllUrl = `/api/mail/messages/${messageId}/attachments.zip`;
-  const confirmDownloadAll = () => {
-    if (!downloadAllArmed) { setRiskArmed(DOWNLOAD_ALL); return; }
-    setRiskArmed(null);
+
+  const handleDownloadAll = async () => {
+    if (downloadingPart === DOWNLOAD_ALL) return;
+    setPendingShare(null);
+    setDownloadingPart(DOWNLOAD_ALL);
+    try {
+      const res = await fetch(downloadAllUrl, { credentials: 'include' });
+      if (!res.ok) throw new Error('Download failed');
+      const blob = await res.blob();
+      if (!mountedRef.current) return;
+      const filename = filenameFromDisposition(res.headers?.get?.('content-disposition'), 'attachments.zip');
+      const result = await deliverFile(blob, filename, {
+        fallbackType: 'application/zip',
+        deferOnGestureExpired: true,
+      });
+      if (mountedRef.current && result.outcome === 'needs-gesture' && result.file) {
+        setPendingShare({ part: DOWNLOAD_ALL, file: result.file });
+      }
+    } catch (err) {
+      console.error('Download error:', err);
+    } finally {
+      if (mountedRef.current) setDownloadingPart(null);
+    }
+  };
+
+  const triggerDownloadAll = () => {
+    if (pendingShare?.part === DOWNLOAD_ALL) {
+      const file = pendingShare.file;
+      setPendingShare(null);
+      void sharePreparedFile(file);
+      return;
+    }
+    if (isStandaloneIosPwa()) {
+      void handleDownloadAll();
+      return;
+    }
     const a = document.createElement('a');
     a.href = downloadAllUrl;
     // download, not navigation: an error body (413 over the size cap, 404, an
@@ -44,7 +87,15 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
     document.body.removeChild(a);
   };
 
-  const handleDownload = async (part, filename) => {
+  const confirmDownloadAll = () => {
+    if (pendingShare?.part === DOWNLOAD_ALL) { triggerDownloadAll(); return; }
+    if (!downloadAllArmed) { setRiskArmed(DOWNLOAD_ALL); return; }
+    setRiskArmed(null);
+    triggerDownloadAll();
+  };
+
+  const handleDownload = async (part, filename, type) => {
+    setPendingShare(null);
     setDownloadingPart(part);
     try {
       const res = await fetch(`/api/mail/messages/${messageId}/attachments/${encodeURIComponent(part)}`, {
@@ -52,18 +103,18 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
       });
       if (!res.ok) throw new Error('Download failed');
       const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      if (!mountedRef.current) return;
+      const result = await deliverFile(blob, filename, {
+        fallbackType: type,
+        deferOnGestureExpired: true,
+      });
+      if (mountedRef.current && result.outcome === 'needs-gesture' && result.file) {
+        setPendingShare({ part, file: result.file });
+      }
     } catch (err) {
       console.error('Download error:', err);
     } finally {
-      setDownloadingPart(null);
+      if (mountedRef.current) setDownloadingPart(null);
     }
   };
 
@@ -82,10 +133,15 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
               tabIndex: 0,
               onClick: confirmDownloadAll,
               onKeyDown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); confirmDownloadAll(); } },
+            } : standaloneIos ? {
+              href: downloadAllUrl,
+              download: true,
+              onClick: e => { e.preventDefault(); triggerDownloadAll(); },
             } : { href: downloadAllUrl, download: true })}
             style={{
               fontSize: 12, color: downloadAllArmed ? 'var(--red)' : 'var(--accent)', textDecoration: 'none',
-              display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer',
+              display: 'flex', alignItems: 'center', gap: 4,
+              cursor: downloadingPart === DOWNLOAD_ALL ? 'wait' : 'pointer',
             }}
           >
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -93,9 +149,13 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
               <polyline points="7 10 12 15 17 10"/>
               <line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
-            {downloadAllArmed
-              ? t('message.attachmentRisk.armed', { label: t('message.downloadAll') })
-              : t('message.downloadAll')}
+            {downloadingPart === DOWNLOAD_ALL
+              ? t('message.downloading')
+              : pendingShare?.part === DOWNLOAD_ALL
+                ? t('message.tapToSave')
+                : downloadAllArmed
+                  ? t('message.attachmentRisk.armed', { label: t('message.downloadAll') })
+                  : t('message.downloadAll')}
           </a>
         )}
       </div>
@@ -106,6 +166,7 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
           const riskColor = risk.level === 'block' ? 'var(--red)' : risk.level === 'warn' ? 'var(--amber)' : 'var(--text-tertiary)';
           const armed = riskArmed === att.part;
           const canPreview = previewable.includes(att);
+          const readyToShare = pendingShare?.part === att.part;
           const riskText = risk.level === 'ok' ? '' : risk.doubleExt
             ? t('message.attachmentRisk.doubleExt', { ext: risk.doubleExt })
             : t(`message.attachmentRisk.${risk.level}`, { ext: risk.ext });
@@ -114,17 +175,23 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
             key={i}
             title={canPreview ? t('message.preview.open') : undefined}
             onClick={() => {
+              if (readyToShare) {
+                const file = pendingShare.file;
+                setPendingShare(null);
+                void sharePreparedFile(file);
+                return;
+              }
               if (risky && !armed) { setRiskArmed(att.part); return; }
               setRiskArmed(null);
               if (canPreview) { setViewerStart(previewable.indexOf(att)); return; }
-              handleDownload(att.part, att.filename);
+              handleDownload(att.part, att.filename, att.type);
             }}
             disabled={downloadingPart === att.part}
             style={{
               display: 'flex', alignItems: 'center', gap: 8,
               padding: '8px 12px', borderRadius: 8,
               background: 'var(--bg-secondary)',
-              border: `1px solid ${risky ? riskColor : 'var(--border)'}`,
+              border: `1px solid ${risky ? riskColor : readyToShare ? 'var(--accent)' : 'var(--border)'}`,
               cursor: downloadingPart === att.part ? 'wait' : 'pointer',
               color: 'var(--text-primary)',
               transition: 'background 0.1s',
@@ -141,8 +208,12 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
               }}>
                 {att.filename}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                {downloadingPart === att.part ? t('message.downloading') : formatBytes(att.size)}
+              <div style={{ fontSize: 11, color: readyToShare ? 'var(--accent)' : 'var(--text-tertiary)' }}>
+                {downloadingPart === att.part
+                  ? t('message.downloading')
+                  : readyToShare
+                    ? t('message.tapToSave')
+                    : formatBytes(att.size)}
               </div>
               {risk.level !== 'ok' && (
                 <div style={{ fontSize: 11, color: riskColor, fontWeight: risk.level === 'block' ? 600 : 400, whiteSpace: 'normal' }}>
@@ -176,7 +247,7 @@ export default function AttachmentStrip({ messageId, attachments, style }) {
           attachments={previewable}
           startIndex={viewerStart}
           onClose={() => setViewerStart(null)}
-          onDownloadFallback={att => handleDownload(att.part, att.filename)}
+          onDownloadFallback={att => handleDownload(att.part, att.filename, att.type)}
         />
       )}
     </div>

@@ -317,6 +317,7 @@
     "allowSender": "Toujours autoriser depuis {{email}}",
     "allowDomain": "Toujours autoriser depuis @{{domain}}",
     "downloading": "Téléchargement…",
+    "tapToSave": "Appuyez pour enregistrer",
     "attachmentRisk": {
       "block": "Type de fichier dangereux (.{{ext}}) — peut exécuter du code sur votre ordinateur",
       "warn": "Type de fichier risqué (.{{ext}}) — peut contenir des macros ou une fausse page de connexion",

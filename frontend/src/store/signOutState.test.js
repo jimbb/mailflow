@@ -6,14 +6,21 @@ registerHooks({ load(url, context, nextLoad) {
   return url.endsWith('.json') ? { format: 'module', source: `export default ${readFileSync(new URL(url), 'utf8')}`, shortCircuit: true } : nextLoad(url, context);
 } });
 const mem = new Map();
+const sessionMem = new Map();
 globalThis.localStorage = {
   getItem: k => (mem.has(k) ? mem.get(k) : null),
   setItem: (k, v) => mem.set(k, String(v)),
   removeItem: k => mem.delete(k),
 };
+globalThis.sessionStorage = {
+  getItem: k => (sessionMem.has(k) ? sessionMem.get(k) : null),
+  setItem: (k, v) => sessionMem.set(k, String(v)),
+  removeItem: k => sessionMem.delete(k),
+};
 const { useStore } = await import('./index.js');
 const { api } = await import('../utils/api.js');
 const { SIGN_OUT_CLEARED_KEYS } = await import('../utils/signOut.js');
+const { VIEW_SESSION_KEY } = await import('../utils/viewSession.js');
 globalThis.window = new EventTarget();
 
 const s = () => useStore.getState();
@@ -32,7 +39,7 @@ function assertDefaults(fields) {
 }
 
 beforeEach(() => { s().setUser({ id: 'alice' }); });
-afterEach(() => { s().setUser(null); mem.clear(); });
+afterEach(() => { s().setUser(null); mem.clear(); sessionMem.clear(); });
 
 test('the next user is not shown the compose that was left open', () => {
   s().openCompose({
@@ -71,8 +78,12 @@ test('nor the mailbox that was on screen', () => {
 test('nor the message that was open when the screen was locked', () => {
   // Five wrong PINs end the session the same way, and leaving the lock restores the message
   // that was open when it was locked.
+  sessionStorage.setItem(VIEW_SESSION_KEY, JSON.stringify({ userId: 'alice', searchQuery: 'secret', selectedMessageId: 'm1', savedAt: Date.now() }));
+  localStorage.setItem(VIEW_SESSION_KEY, JSON.stringify({ userId: 'alice', searchQuery: 'secret', selectedMessageId: 'm1', savedAt: Date.now() }));
   s().setSelectedMessage('m1');
   s().setLocked(true);
+  assert.equal(sessionStorage.getItem(VIEW_SESSION_KEY), null);
+  assert.equal(localStorage.getItem(VIEW_SESSION_KEY), null);
   sessionExpires();
   s().setUser({ id: 'bob' });
   assert.equal(s().selectedMessageId, null);

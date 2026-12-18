@@ -311,6 +311,7 @@
     "selectToRead": "읽을 메시지를 선택하세요",
     "forwardedFrom": "{{service}}에서 확인한 원래 발신자:",
     "downloading": "다운로드 중…",
+    "tapToSave": "탭하여 저장",
     "loadingError": "메시지 본문을 로드할 수 없습니다.",
     "allowSender": "항상 {{email}}에서 허용",
     "loadImages": "이미지 로드",

@@ -3,6 +3,7 @@ import { resolveConversationMode, groupsMessageList, conversationModeTransition,
 import { applyMessageUpdate } from '../utils/readState.js';
 import { api } from '../utils/api.js';
 import { signOut as signOutAndLeave } from '../utils/signOut.js';
+import { clearViewSnapshot } from '../utils/viewSession.js';
 import { mergeCountSnapshots, adjustCountPending, expireCountPending, nextCountDeadline, settleCountPending, displayCountSnapshot, mergeFolderSnapshots } from '../utils/countSnapshots.js';
 import { resolveSelectedAccount, pruneFolders } from '../utils/accountScope.js';
 import { UNDO_COMMIT_DELAY_MS } from '../utils/undoableAction.js';
@@ -149,6 +150,7 @@ export const useStore = create((set, get) => ({
       aiRuns.abortAll();
       // The message remembered for the lock screen is the leaving user's too.
       if (get().user) localStorage.removeItem('mailflow_locked_message');
+      if (get().user || !user) clearViewSnapshot();
     }
     set(state => ({
       user,
@@ -196,6 +198,7 @@ export const useStore = create((set, get) => ({
     // server did sign out, the next load clears the lock with no user signed in, which reopens
     // this message for whoever signs in next.
     localStorage.removeItem('mailflow_locked_message');
+    clearViewSnapshot();
     let loggedOut = false;
     await signOutAndLeave({
       setUser: get().setUser,
@@ -240,6 +243,7 @@ export const useStore = create((set, get) => ({
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('mailflow:will-lock'));
       const { selectedMessageId } = get();
       if (selectedMessageId) localStorage.setItem('mailflow_locked_message', selectedMessageId);
+      clearViewSnapshot();
       localStorage.setItem('mailflow_locked', '1');
       clearTimeout(pendingCountTimer);
       pendingCountTimer = null;
@@ -265,6 +269,7 @@ export const useStore = create((set, get) => ({
       // user's message, and it would open for whoever signs in next: signing in doesn't reload.
       const restoredMessageId = (get().user && localStorage.getItem('mailflow_locked_message')) || null;
       localStorage.removeItem('mailflow_locked_message');
+    clearViewSnapshot();
       localStorage.removeItem('mailflow_locked');
       set({ isLocked: false, selectedMessageId: restoredMessageId });
     }

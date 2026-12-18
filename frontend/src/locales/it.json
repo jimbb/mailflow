@@ -317,6 +317,7 @@
     "allowSender": "Consenti sempre da {{email}}",
     "allowDomain": "Consenti sempre da @{{domain}}",
     "downloading": "Download in corso…",
+    "tapToSave": "Tocca per salvare",
     "attachmentRisk": {
       "block": "Tipo di file pericoloso (.{{ext}}): può eseguire codice sul computer",
       "warn": "Tipo di file rischioso (.{{ext}}): può contenere macro o una pagina di accesso falsa",

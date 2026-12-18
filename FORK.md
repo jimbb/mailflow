@@ -68,6 +68,13 @@ Keep this file current: a pull request that adds a feature to this fork adds its
 - **Unread badge holds after a failed count check**. Mail you read no longer comes back on the
   unread badge when the server refuses the count check that should confirm it; the badge keeps
   the change and asks again every 15 s for up to 3 minutes.
+- **Attachments and view state in iOS home-screen PWA** (#23, fork only). In an iOS standalone
+  PWA, downloading an attachment, "Download all" ZIP, viewer file, or `.eml` shares the file
+  through the native iOS sheet (`navigator.share`) instead of navigating the PWA WebView to a
+  `blob:` URL whose close button reloads `/`. Active search queries and the open message are
+  also kept across same-session reloads (with a 30-minute TTL, cleared on lock and sign-out), so
+  returning from a fallback view or background eviction restores the open email and its search
+  results. Code: `frontend/src/utils/fileDownload.js`, `frontend/src/utils/viewSession.js`.
 
 ## Search
 

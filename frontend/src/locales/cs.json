@@ -527,6 +527,7 @@
     "allowSender": "Vždy povolit od {{email}}",
     "allowDomain": "Vždy povolit z @{{domain}}",
     "downloading": "Stahování…",
+    "tapToSave": "Klepnutím uložíte",
     "attachmentRisk": {
       "block": "Nebezpečný typ souboru (.{{ext}}) – může spustit kód v počítači",
       "warn": "Rizikový typ souboru (.{{ext}}) – může obsahovat makra nebo falešnou přihlašovací stránku",
