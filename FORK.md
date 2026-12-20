@@ -90,6 +90,12 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   parallel (staying readable on transient offline/gateway errors and wiping immediately on lock,
   sign-out, `401`, or user switch). Code: `frontend/public/sw.js`,
   `frontend/src/utils/localCache.js`, `frontend/src/utils/bodyCache.js`.
+- **Web Push body preview snippet and per-message stacking** (#26, fork only). Single-message
+  Web Push alerts now include a 140-character body snippet below the subject (waiting up to 4 s
+  for the newest arrival's body prefetch on envelope-only providers without stalling sync or
+  dropping alerts) and use per-message notification tags (`mailflow-msg-<id>`) so consecutive
+  emails stack instead of overwriting earlier cards. Code: `backend/src/services/inboxRules.js`,
+  `backend/src/services/imapManager.js`, `frontend/public/sw.js`.
 
 ## Search
 
