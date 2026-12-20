@@ -441,14 +441,29 @@ export function newMailAlerts({ remaining, mutedIds = new Set(), notifyMessages 
   return { alertMessages, alertCount: alertMessages.length, send: remaining.length > 0 || notifyMessages.length > 0 };
 }
 
-// The Web Push payload for a sync's alerts. The notification's tag collapses arrivals into one
-// card for the latest message. `messageId` is sent only when the push is about that one message,
-// so the card's Mark as read / Archive buttons (#689) never act on one of several it summarizes.
+const MAX_PUSH_SNIPPET_CHARS = 140;
+
+export function formatPushSnippet(snippet, subject = '', maxLen = MAX_PUSH_SNIPPET_CHARS) {
+  const clean = String(snippet || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const subj = String(subject || '').replace(/\s+/g, ' ').trim();
+  if (subj && clean.toLowerCase() === subj.toLowerCase()) return '';
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+// The Web Push payload for a sync's alerts. `messageId` is sent only when the push is about one
+// message, so the card's Mark as read / Archive buttons (#689) and per-message notification tag
+// apply only to that single message.
 export function newMailPushPayload(alertMessages, alertCount) {
   const latest = alertMessages[alertMessages.length - 1];
+  const subject = latest.subject || '(no subject)';
+  const snippet = alertCount === 1 ? formatPushSnippet(latest.snippet, latest.subject) : '';
   const payload = {
     title: latest.fromName || latest.fromEmail || 'New mail',
-    body: alertCount === 1 ? (latest.subject || '(no subject)') : `${alertCount} new messages`,
+    body: alertCount === 1
+      ? (snippet ? `${subject}\n${snippet}` : subject)
+      : `${alertCount} new messages`,
     icon: '/icon-512.png',
     badge: '/badge-96.png',
     // Fall back to the inbox if the id is somehow absent.

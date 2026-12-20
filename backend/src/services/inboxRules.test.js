@@ -21,7 +21,7 @@ const {
   adjustFolderCounts,
 } = await import('../utils/mailUtils.js');
 const { forwardRuleMessage } = await import('./ruleForwarder.js');
-import { applyInboxRules, newMailAlerts, newMailPushPayload } from './inboxRules.js';
+import { applyInboxRules, formatPushSnippet, newMailAlerts, newMailPushPayload } from './inboxRules.js';
 
 const account = { id: 'acc-1', user_id: 'user-1', folder_mappings: {} };
 
@@ -1004,5 +1004,20 @@ describe('newMailPushPayload', () => {
     const payload = newMailPushPayload([{ subject: '' }], 1);
     expect(payload).toMatchObject({ title: 'New mail', body: '(no subject)', url: '/' });
     expect(payload).not.toHaveProperty('messageId');
+  });
+
+  it('includes a cleaned body preview below the subject for a single-message alert', () => {
+    const payload = newMailPushPayload([
+      { ...a, subject: 'Invoice ready', snippet: '  Your monthly   statement is attached.\nThank you!  ' },
+    ], 1);
+    expect(payload.body).toBe('Invoice ready\nYour monthly statement is attached. Thank you!');
+  });
+
+  it('omits snippets that duplicate the subject and truncates long snippets cleanly', () => {
+    expect(formatPushSnippet('Invoice ready', 'invoice ready')).toBe('');
+    const long = 'word '.repeat(50);
+    const out = formatPushSnippet(long, 'Other', 40);
+    expect(out.length).toBeLessThanOrEqual(40);
+    expect(out.endsWith('…')).toBe(true);
   });
 });

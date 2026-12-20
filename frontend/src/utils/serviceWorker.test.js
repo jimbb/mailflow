@@ -82,13 +82,15 @@ function loadWorker(respond = () => ({ ok: true, json: async () => ({}) }), wind
 const push = payload => ({ data: { json: () => payload } });
 const click = (action, data) => ({ action, notification: { data, close() {} } });
 
-test('a push about one message offers the two actions; a summary card offers none', async () => {
+test('a push about one message offers the two actions and a unique tag; a summary card offers none and coalesces', async () => {
   const sw = loadWorker();
-  await sw.run('push', push({ title: 'Ann', body: 'Hi', url: `/?m=${ID}`, messageId: ID }));
+  await sw.run('push', push({ title: 'Ann', body: 'Hi\nPreview', url: `/?m=${ID}`, messageId: ID }));
   await sw.run('push', push({ title: 'Bob', body: '2 new messages', url: `/?m=${ID}` }));
   assert.deepEqual(sw.shown[0].options.actions.map(a => a.action), ['read', 'archive']);
   assert.deepEqual(sw.shown[0].options.data, { url: `/?m=${ID}`, messageId: ID });
+  assert.equal(sw.shown[0].options.tag, `mailflow-msg-${ID}`);
   assert.equal(sw.shown[1].options.actions, undefined);
+  assert.equal(sw.shown[1].options.tag, 'mailflow-new-mail');
 });
 
 test('Mark as read marks the message read without opening the app', async () => {
