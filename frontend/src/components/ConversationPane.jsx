@@ -20,6 +20,13 @@ import InlineQuickReply from './InlineQuickReply.jsx';
 import { aiReplyAvailable } from '../utils/aiReply.js';
 import ContextMenu from './ContextMenu.jsx';
 import { bodyCache, prefetchBody } from '../utils/bodyCache.js';
+import {
+  getCachedThreadSync,
+  hasPersistentCache,
+  readCachedThread,
+  saveCachedThread,
+  threadCacheKey,
+} from '../utils/localCache.js';
 import { applyReadGuard } from '../utils/pendingReads.js';
 import { applyDeleteGuard } from '../utils/pendingDeletes.js';
 import { openReplyFromMessage } from '../utils/composeFromMessage.js';
@@ -105,29 +112,69 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
   useEffect(() => {
     if (!threadId) { setMessages([]); return; }
     let cancelled = false;
-    setLoading(true);
+    const bootUid = useStore.getState().user?.id ?? null;
+    const cacheKey = threadCacheKey({ threadId, folder, unified, accountId });
+
+    const applyInitial = (ordered) => {
+      setMessages(ordered);
+      setLoadedConversation(`${accountId || ''}\n${threadId}`);
+      setOpenedOnNewest(newestConversationMessage(inAccount(ordered, accountId))?.id ?? null);
+      // A picker opened on the previous conversation's cards while this one loaded (below).
+      setPicker(null);
+      // Opens on the newest message, the way every threaded client does: the reader
+      // almost always wants the latest reply, and expanding everything would render a
+      // document per message. The newest of accountId's copies, since opening a card marks it
+      // read. When the reader picked the other account's copy under the row, that copy opens on
+      // its own (the effect below): opening the row's copy beside it would mark that read too,
+      // behind a list row whose unread count does not follow.
+      const picked = ordered.find(message => message.id === pickedRef.current);
+      setExpanded(accountId && picked && picked.account_id !== accountId
+        ? new Set()
+        : initialExpandedMessageIds(inAccount(ordered, accountId)));
+    };
+
+    const hot = bootUid != null ? getCachedThreadSync(bootUid, cacheKey) : null;
+    const hotMatchesPick = hot && (!pickedRef.current || hot.some(m => m.id === pickedRef.current));
+    let paintedFromCache = false;
     setError(null);
+
+    if (hotMatchesPick) {
+      applyInitial(hot);
+      paintedFromCache = true;
+      setLoading(false);
+    } else {
+      setLoading(true);
+      if (bootUid != null && hasPersistentCache()) {
+        readCachedThread(bootUid, cacheKey)
+          .then(disk => {
+            if (cancelled || paintedFromCache || !disk?.length) return;
+            if (pickedRef.current && !disk.some(m => m.id === pickedRef.current)) return;
+            applyInitial(disk);
+            paintedFromCache = true;
+            setLoading(false);
+          })
+          .catch(() => {});
+      }
+    }
+
     api.getThread(threadId, folder, unified)
       .then(data => {
         if (cancelled) return;
         const ordered = normalizeConversation(data?.messages || []);
-        setMessages(ordered);
-        setLoadedConversation(`${accountId || ''}\n${threadId}`);
-        setOpenedOnNewest(newestConversationMessage(inAccount(ordered, accountId))?.id ?? null);
-        // A picker opened on the previous conversation's cards while this one loaded (below).
-        setPicker(null);
-        // Opens on the newest message, the way every threaded client does: the reader
-        // almost always wants the latest reply, and expanding everything would render a
-        // document per message. The newest of accountId's copies, since opening a card marks it
-        // read. When the reader picked the other account's copy under the row, that copy opens on
-        // its own (the effect below): opening the row's copy beside it would mark that read too,
-        // behind a list row whose unread count does not follow.
-        const picked = ordered.find(message => message.id === pickedRef.current);
-        setExpanded(accountId && picked && picked.account_id !== accountId
-          ? new Set()
-          : initialExpandedMessageIds(inAccount(ordered, accountId)));
+        const cur = useStore.getState();
+        if (cur.user?.id != null && !cur.isLocked && ordered.length) {
+          saveCachedThread(cur.user.id, cacheKey, ordered);
+        }
+        if (paintedFromCache) {
+          setMessages(prev => (prev.length
+            ? normalizeConversation(applyReadGuard(applyDeleteGuard(ordered), prev))
+            : ordered));
+        } else {
+          applyInitial(ordered);
+          paintedFromCache = true;
+        }
       })
-      .catch(err => { if (!cancelled) setError(err.message); })
+      .catch(err => { if (!cancelled && !paintedFromCache) setError(err.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [threadId, folder, unified, accountId]);
@@ -151,6 +198,11 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
     api.getThread(threadId, folder, unified)
       .then(data => {
         if (cancelled) return;
+        const nextOrdered = normalizeConversation(data?.messages || []);
+        const cur = useStore.getState();
+        if (cur.user?.id != null && !cur.isLocked && nextOrdered.length) {
+          saveCachedThread(cur.user.id, threadCacheKey({ threadId, folder, unified, accountId }), nextOrdered);
+        }
         setMessages(prev => {
           if (!prev.length) return prev;
           return normalizeConversation(applyReadGuard(applyDeleteGuard(data?.messages || []), prev));

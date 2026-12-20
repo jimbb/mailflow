@@ -1,17 +1,149 @@
-// MailFlow Service Worker — handles Web Push and notification clicks.
-// Intentionally minimal: no fetch interception, no caching strategy.
-// The sole purpose of this SW is push delivery and notification click handling.
+// MailFlow Service Worker — handles Web Push, notification clicks, and app-shell caching.
+// API, WebSocket, OAuth/OIDC, CardDAV, and non-GET requests bypass this worker completely; only
+// the SPA shell and immutable static assets are cached so standalone PWAs launch without waiting
+// on a cold network round-trip.
+
+const SHELL_CACHE = 'mailflow-shell-v1';
+const ASSET_CACHE = 'mailflow-assets-v1';
+const ACTIVE_CACHES = new Set([SHELL_CACHE, ASSET_CACHE]);
+const MAX_ASSET_ENTRIES = 160;
+const BYPASS_PREFIXES = ['/api', '/ws', '/oauth', '/auth', '/carddav', '/.well-known'];
+const STATIC_ASSET_PATHS = new Set(['/manifest.json', '/favicon.svg', '/badge.svg', '/badge-96.png']);
+const STATIC_FILE_EXT = /\.(?:js|css|png|jpg|jpeg|gif|ico|svg|woff2?|json|map|bcmap|wasm)$/i;
+
+function isBypassedPath(pathname) {
+  if (pathname === '/sw.js') return true;
+  for (const prefix of BYPASS_PREFIXES) {
+    if (pathname === prefix || pathname.startsWith(prefix + '/')) return true;
+  }
+  return false;
+}
+
+function classifyRequest(request) {
+  if (!request || request.method !== 'GET') return null;
+  let url;
+  try {
+    url = new URL(request.url, self.location.origin);
+  } catch (_) {
+    return null;
+  }
+  if (url.origin !== self.location.origin) return null;
+  if (isBypassedPath(url.pathname)) return null;
+  if (
+    url.pathname.startsWith('/assets/')
+    || url.pathname.startsWith('/fonts/')
+    || url.pathname.startsWith('/pdfjs/')
+    || STATIC_ASSET_PATHS.has(url.pathname)
+    || /^\/icon-\d+\.png$/.test(url.pathname)
+  ) {
+    return 'asset';
+  }
+  if (request.mode === 'navigate' && !STATIC_FILE_EXT.test(url.pathname)) {
+    return 'navigate';
+  }
+  return null;
+}
+
+function isCacheableResponse(res) {
+  return Boolean(res && res.ok && (res.type === 'basic' || res.type === 'default' || !res.type));
+}
+
+function isCacheableHtml(res) {
+  if (!isCacheableResponse(res)) return false;
+  const ct = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '';
+  return /text\/html/i.test(ct);
+}
+
+function pruneAssetCache(cache) {
+  if (!cache || typeof cache.keys !== 'function') return Promise.resolve();
+  return cache.keys().then((keys) => {
+    if (keys.length <= MAX_ASSET_ENTRIES) return undefined;
+    const excess = keys.slice(0, keys.length - MAX_ASSET_ENTRIES);
+    return Promise.all(excess.map((k) => cache.delete(k).catch(() => {})));
+  }).catch(() => {});
+}
+
+function handleAssetRequest(request, onBackground) {
+  return caches.open(ASSET_CACHE).then((cache) =>
+    cache.match(request).then((cached) => {
+      if (cached) return cached;
+      return fetch(request).then((res) => {
+        if (isCacheableResponse(res) && typeof res.clone === 'function') {
+          const write = cache.put(request, res.clone()).then(() => pruneAssetCache(cache)).catch(() => {});
+          if (onBackground) onBackground(write);
+        }
+        return res;
+      });
+    })
+  ).catch(() => fetch(request));
+}
+
+function handleNavigateRequest(request, onBackground) {
+  const shellKey = new URL('/', self.location.origin).href;
+  const preferNetwork = request.cache === 'reload' || request.cache === 'no-cache';
+
+  return caches.open(SHELL_CACHE).then((cache) => {
+    const fetchAndStore = () => fetch(shellKey, { cache: 'no-store' }).then((res) => {
+      if (isCacheableHtml(res) && typeof res.clone === 'function') {
+        const write = cache.put(shellKey, res.clone()).catch(() => {});
+        return write.then(() => res);
+      }
+      return res;
+    });
+
+    if (preferNetwork) {
+      return fetchAndStore().then(
+        (res) => (isCacheableHtml(res) ? res : cache.match(shellKey).then((cached) => cached || res)),
+        () => cache.match(shellKey).then((cached) => {
+          if (cached) return cached;
+          throw new Error('Offline and no cached shell available');
+        })
+      );
+    }
+
+    return cache.match(shellKey).then((cached) => {
+      const revalidate = fetchAndStore();
+      if (cached) {
+        if (onBackground) onBackground(revalidate.catch(() => {}));
+        return cached;
+      }
+      return revalidate;
+    });
+  }, () => fetch(request));
+}
 
 self.addEventListener('install', () => {
-  // Force this SW to activate immediately, bypassing the waiting phase.
-  // Safe here because this SW does no fetch interception or caching — there
-  // is no state to hand off from the old version to the new one.
+  // Activate immediately so updated push and shell-caching logic takes over without waiting.
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
-  // Take control of all existing clients so push events reach this SW version.
-  event.waitUntil(self.clients.claim());
+  // Drop outdated MailFlow caches and take control of existing clients.
+  const cleanup = typeof caches !== 'undefined' && typeof caches.keys === 'function'
+    ? caches.keys().then((names) =>
+        Promise.all(
+          names
+            .filter((name) => name.startsWith('mailflow-') && !ACTIVE_CACHES.has(name))
+            .map((name) => caches.delete(name).catch(() => {}))
+        )
+      ).catch(() => {})
+    : Promise.resolve();
+  event.waitUntil(cleanup.then(() => self.clients.claim()));
+});
+
+self.addEventListener('fetch', (event) => {
+  if (typeof caches === 'undefined') return;
+  const kind = classifyRequest(event.request);
+  if (!kind) return;
+  let bgWork = Promise.resolve();
+  const track = (promise) => { bgWork = promise; };
+  const response = kind === 'asset'
+    ? handleAssetRequest(event.request, track)
+    : handleNavigateRequest(event.request, track);
+  event.respondWith(response);
+  if (typeof event.waitUntil === 'function') {
+    event.waitUntil(response.then(() => bgWork, () => bgWork).catch(() => {}));
+  }
 });
 
 const MESSAGE_ACTIONS = [

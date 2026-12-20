@@ -83,6 +83,7 @@ const { MemoryRouter } = await import('react-router-dom');
 const { useStore } = await import('./store/index.js');
 const App = (await import('./App.jsx')).default;
 const { resetBootPrefetchForTests } = await import('./utils/bootPrefetch.js');
+const { BOOT_USER_KEY, clearLocalCache, saveCachedBootUser } = await import('./utils/localCache.js');
 
 const user = { id: 7, username: 'matt', hasLockPin: true };
 const meOk = (locked) => () => ({ ok: true, status: 200, json: async () => ({ user: { ...user, locked } }) });
@@ -217,4 +218,53 @@ test('a load asks for the session, preferences and accounts together, each once'
   assert.equal(screen(), 'mailbox');
   assert.equal(calls.filter(c => c === 'GET /api/auth/preferences').length, 1, 'the prefetched preferences were used');
   await unmount();
+});
+
+describe('optimistic instant boot from cached session', () => {
+  beforeEach(() => {
+    localStorage.removeItem('mailflow_locked');
+    clearLocalCache();
+  });
+  afterEach(() => {
+    clearLocalCache();
+  });
+
+  test('renders the mailbox immediately before /me responds, and fetches prefs/accounts once', async () => {
+    saveCachedBootUser(user);
+    let release;
+    const gate = new Promise(r => { release = r; });
+    const pendingMount = mount(async () => { await gate; return meOk(false)(); });
+    await new Promise(r => setTimeout(r, 10));
+    assert.equal(screen(), 'mailbox', 'mailbox is already rendered while /me is still in flight');
+    assert.deepEqual(calls.slice().sort(), ['GET /api/accounts', 'GET /api/auth/me', 'GET /api/auth/preferences']);
+    release();
+    await pendingMount;
+    assert.equal(screen(), 'mailbox');
+    assert.equal(calls.filter(c => c === 'GET /api/auth/preferences').length, 1);
+  });
+
+  test('drops back to login and clears cached user when /me returns 401', async () => {
+    saveCachedBootUser(user);
+    assert.equal(await load(meExpired), 'login page');
+    assert.equal(localStorage.getItem(BOOT_USER_KEY), null);
+  });
+
+  test('switches to lock screen and clears cached user when /me says locked', async () => {
+    saveCachedBootUser(user);
+    assert.equal(await load(meOk(true)), 'lock screen');
+    assert.equal(localStorage.getItem(BOOT_USER_KEY), null);
+  });
+
+  test('keeps cached mailbox readable during a transient offline /me error and re-verifies on online', async () => {
+    saveCachedBootUser(user);
+    await mount(meOffline);
+    assert.equal(screen(), 'mailbox', 'transient offline failure keeps cached mailbox open');
+
+    // Coming back online re-verifies against /me; if expired, signs out and clears cache.
+    meResponse = meExpired;
+    await React.act(async () => { window.dispatchEvent(new dom.window.Event('online')); });
+    await settle();
+    assert.equal(screen(), 'login page');
+    assert.equal(localStorage.getItem(BOOT_USER_KEY), null);
+  });
 });

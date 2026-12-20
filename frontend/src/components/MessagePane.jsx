@@ -391,7 +391,6 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
     // Clear previous content immediately so stale body never shows for a new message
     setBody(null);
     setBodyError(null);
-    setLoadingBody(true);
 
     // Cancellation flag — prevents a slow in-flight fetch for a previous message
     // from overwriting state after the user has already moved to a different message.
@@ -414,20 +413,45 @@ export default function MessagePane({ windowMessageId = null, onWindowClose = nu
       }
     };
 
-    fetchWithRetry(selectedMessageId)
-      .then(data => {
-        if (cancelled) return;
-        // Only real content is cached (bodyCache.set): empty results can be retried
-        bodyCache.set(selectedMessageId, data);
-        setBody(data);
-      })
-      .catch(err => {
-        if (cancelled) return;
-        setBodyError(err.message);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingBody(false);
-      });
+    const fetchFromServer = () => {
+      setLoadingBody(true);
+      fetchWithRetry(selectedMessageId)
+        .then(data => {
+          if (cancelled) return;
+          // Only real content is cached (bodyCache.set): empty results can be retried
+          bodyCache.set(selectedMessageId, data);
+          setBody(data);
+        })
+        .catch(err => {
+          if (cancelled) return;
+          setBodyError(err.message);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingBody(false);
+        });
+    };
+
+    if (bodyCache.hasPersistent()) {
+      bodyCache.getAsync(selectedMessageId)
+        .then((diskCached) => {
+          if (cancelled) return;
+          if (diskCached && (diskCached.html || diskCached.text)) {
+            if (!wantsImages || !diskCached.hasBlockedRemoteImages) {
+              setBody(diskCached);
+              setBodyError(null);
+              setLoadingBody(false);
+              return;
+            }
+            bodyCache.delete(selectedMessageId);
+          }
+          fetchFromServer();
+        })
+        .catch(() => {
+          if (!cancelled) fetchFromServer();
+        });
+    } else {
+      fetchFromServer();
+    }
 
     return () => { cancelled = true; };
   }, [selectedMessageId, retryKey]);

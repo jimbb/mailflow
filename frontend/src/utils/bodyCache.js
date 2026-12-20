@@ -1,10 +1,18 @@
 import { useStore } from '../store/index.js';
 import { api } from './api.js';
+import {
+  saveCachedBody,
+  readCachedBody,
+  deleteCachedBody,
+  evictCachedBodies,
+  hasPersistentCache,
+} from './localCache.js';
 
 // Message bodies already fetched, shared by the reading pane and the conversation cards and filled
 // ahead by prefetching, so opening a message seen or prefetched shows it at once. The least
 // recently used go first, past 50 bodies or about 40 MB of text (a body carries its inline images
-// as data: URIs). Emptied whenever the signed-in user changes: it holds their mail.
+// as data: URIs). Persisted to IndexedDB across PWA reloads and emptied whenever the signed-in
+// user changes or locks the screen: it holds their mail.
 const LIMIT = 50;
 const MAX_CHARS = 40 * 1024 * 1024;
 const entries = new Map();
@@ -19,6 +27,18 @@ function remove(id) {
   chars -= sizeOf(body);
 }
 
+function setMemoryOnly(id, body) {
+  if (!id || !(body?.html || body?.text)) return;
+  remove(id);
+  entries.set(id, body);
+  chars += sizeOf(body);
+  while (entries.size > LIMIT || (chars > MAX_CHARS && entries.size > 1)) remove(entries.keys().next().value);
+}
+
+// The user whose mail the cache holds (below). A prefetch that comes back after a sign-out or a
+// switch of user is dropped, never cached for the next one.
+let cachedFor = useStore.getState().user?.id ?? null;
+
 export const bodyCache = {
   // The body, now the most recently used.
   get(id) {
@@ -29,15 +49,40 @@ export const bodyCache = {
     }
     return body;
   },
+  // Checks memory first, then IndexedDB so reopening a recent message after a PWA cold boot
+  // avoids a network round trip.
+  async getAsync(id) {
+    const mem = bodyCache.get(id);
+    if (mem) return mem;
+    if (!id || !hasPersistentCache()) return null;
+    const state = useStore.getState();
+    const owner = cachedFor;
+    if (owner == null || state.isLocked) return null;
+    const disk = await readCachedBody(owner, id);
+    if (!disk || owner !== cachedFor || useStore.getState().isLocked) return null;
+    setMemoryOnly(id, disk);
+    return disk;
+  },
+  hasPersistent: () => hasPersistentCache(),
   has: id => entries.has(id),
   set(id, body) {
     if (!id || !(body?.html || body?.text)) return;
-    remove(id);
-    entries.set(id, body);
-    chars += sizeOf(body);
-    while (entries.size > LIMIT || (chars > MAX_CHARS && entries.size > 1)) remove(entries.keys().next().value);
+    setMemoryOnly(id, body);
+    if (cachedFor != null && !useStore.getState().isLocked) {
+      saveCachedBody(cachedFor, id, body);
+    }
   },
-  delete: remove,
+  // Pre-warms memory from IndexedDB during boot without writing back to disk.
+  warm(pairs, ownerId) {
+    if (!Array.isArray(pairs) || ownerId == null || ownerId !== cachedFor || useStore.getState().isLocked) return;
+    for (const [id, body] of pairs) {
+      if (id && !entries.has(id)) setMemoryOnly(id, body);
+    }
+  },
+  delete(id) {
+    remove(id);
+    deleteCachedBody(id);
+  },
   // Drops every entry `drop(body, id)` picks. Returns whether any went.
   evict(drop) {
     let any = false;
@@ -47,6 +92,7 @@ export const bodyCache = {
         any = true;
       }
     }
+    evictCachedBodies(drop);
     return any;
   },
   clear() {
@@ -55,9 +101,6 @@ export const bodyCache = {
   },
 };
 
-// The user whose mail the cache holds (below). A prefetch that comes back after a sign-out or a
-// switch of user is dropped, never cached for the next one.
-let cachedFor = useStore.getState().user?.id ?? null;
 const keepFor = (owner, id, data) => {
   if (owner === cachedFor) bodyCache.set(id, data);
 };
@@ -94,6 +137,8 @@ useStore.subscribe((state) => {
   const id = state.user?.id ?? null;
   if (id !== cachedFor) {
     cachedFor = id;
+    bodyCache.clear();
+  } else if (state.isLocked) {
     bodyCache.clear();
   }
 });

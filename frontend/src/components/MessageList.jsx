@@ -72,6 +72,7 @@ import {
 import { createUndoableCommit, holdUndoable, releaseUndoable, UNDO_COMMIT_DELAY_MS } from '../utils/undoableAction.js';
 import { resolveConversationSelection, selectListedMessage } from '../utils/conversation.js';
 import { spamFolderPaths, selectionSpamAction } from '../utils/spamFolders.js';
+import { listCacheKeyForState, saveCachedList } from '../utils/localCache.js';
 
 // Folder icon for move picker
 function FolderIcon({ specialUse, size = 13 }) {
@@ -587,10 +588,20 @@ function MailboxList() {
           () => api.getMessages(params),
           (data) => {
             if (cancelled) return;
+            const guarded = applyReadGuard(data.messages);
+            const hasMore = hasMoreRows({ fetched: data.messages.length, limit: pageSize, offset: 0, total: data.total });
             setMessagesTotal(data.total);
-            setMessages(applyReadGuard(data.messages));
+            setMessages(guarded);
             setMessagesOffset(data.messages.length);
-            setHasMoreMessages(hasMoreRows({ fetched: data.messages.length, limit: pageSize, offset: 0, total: data.total }));
+            setHasMoreMessages(hasMore);
+            const st = useStore.getState();
+            if (!st.isLocked && st.user?.id != null && !st.searchQuery.trim()) {
+              saveCachedList(
+                st.user.id,
+                listCacheKeyForState(st, { unreadOnly, activeCategory }),
+                { messages: guarded, total: data.total, hasMore },
+              );
+            }
 
             // Pull the folder from IMAP whenever it is opened, not only when it happens to
             // be empty. Only INBOX is polled in the background, so every other folder showed
@@ -714,6 +725,18 @@ function MailboxList() {
             } else {
               setMessagesOffset(data.fetched);
               setHasMoreMessages(data.hasMore);
+            }
+            const cur = useStore.getState();
+            if (!cur.isLocked && cur.user?.id != null && !cur.searchQuery.trim() && (sm !== 'paginated' || currentPageRef.current === 1)) {
+              saveCachedList(
+                cur.user.id,
+                listCacheKeyForState(cur, { unreadOnly, activeCategory }),
+                {
+                  messages: msgs,
+                  total: data.total,
+                  hasMore: sm === 'paginated' ? false : data.hasMore,
+                },
+              );
             }
           },
         );

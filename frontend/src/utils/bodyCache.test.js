@@ -27,6 +27,7 @@ globalThis.fetch = async (url) => {
 const { useStore } = await import('../store/index.js');
 const { bodyCache, prefetchBody, prefetchBodyOnHover } = await import('./bodyCache.js');
 const { api } = await import('./api.js');
+const { resetLocalCacheForTests, setLocalCacheBackendForTests } = await import('./localCache.js');
 const body = (n, size = 10) => ({ html: 'x'.repeat(size), n });
 
 describe('bodyCache', () => {
@@ -132,5 +133,37 @@ describe('bodyCache', () => {
     assert.ok(bodyCache.has('a'), 'the same user, updated');
     useStore.setState({ user: { id: 'bob' } });
     assert.ok(!bodyCache.has('a'));
+  });
+
+  test('persists bodies to IndexedDB across memory clears and respects lock/user isolation', async () => {
+    const stores = { meta: new Map(), lists: new Map(), threads: new Map(), bodies: new Map() };
+    const keyField = (s) => (s === 'bodies' ? 'id' : 'key');
+    setLocalCacheBackendForTests({
+      get: async (s, k) => stores[s].get(k) ?? null,
+      getAll: async (s) => [...stores[s].values()],
+      put: async (s, v) => { stores[s].set(v[keyField(s)], structuredClone(v)); },
+      delete: async (s, k) => { stores[s].delete(k); },
+      deleteMany: async (s, ks) => { for (const k of ks) stores[s].delete(k); },
+      clearAll: async () => { for (const m of Object.values(stores)) m.clear(); },
+    });
+    try {
+      useStore.setState({ user: { id: 'alice' }, isLocked: false });
+      bodyCache.set('m-persist', { html: '<p>Persisted</p>', text: 'Persisted' });
+      await new Promise((r) => setTimeout(r, 5));
+      // Simulate cold boot (RAM cleared, disk intact).
+      bodyCache.clear();
+      assert.equal(bodyCache.has('m-persist'), false);
+      const fromDisk = await bodyCache.getAsync('m-persist');
+      assert.equal(fromDisk?.html, '<p>Persisted</p>');
+      assert.equal(bodyCache.has('m-persist'), true, 'disk hit warms RAM cache');
+
+      // Locking empties RAM and blocks disk reads.
+      useStore.setState({ isLocked: true });
+      assert.equal(bodyCache.has('m-persist'), false);
+      assert.equal(await bodyCache.getAsync('m-persist'), null);
+      useStore.setState({ isLocked: false });
+    } finally {
+      resetLocalCacheForTests();
+    }
   });
 });

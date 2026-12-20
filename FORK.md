@@ -80,6 +80,16 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   also kept across same-session reloads (with a 30-minute TTL, cleared on lock and sign-out), so
   returning from a fallback view or background eviction restores the open email and its search
   results. Code: `frontend/src/utils/fileDownload.js`, `frontend/src/utils/viewSession.js`.
+- **Instant PWA boot and persistent local cache** (#25, fork only). The service worker caches
+  immutable static assets cache-first and serves SPA navigations stale-while-revalidate on launch
+  (network-first on explicit reload), bypassing `/api`, `/ws`, `/oauth`, `/auth`, `/carddav`, and
+  non-GET requests. Accounts, folders, unread counts, up to 8 recent folder lists, 30 recent
+  conversation threads, and 40 recent message bodies (15 MB cap) are persisted in IndexedDB
+  (`mailflow-cache`) scoped by user ID, while a minimal boot-user marker lets unlocked returning
+  launches render the cached mailbox on frame 1 and revalidate `/api/auth/me` and fresh lists in
+  parallel (staying readable on transient offline/gateway errors and wiping immediately on lock,
+  sign-out, `401`, or user switch). Code: `frontend/public/sw.js`,
+  `frontend/src/utils/localCache.js`, `frontend/src/utils/bodyCache.js`.
 
 ## Search
 
