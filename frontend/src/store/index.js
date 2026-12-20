@@ -4,6 +4,15 @@ import { applyMessageUpdate } from '../utils/readState.js';
 import { api } from '../utils/api.js';
 import { signOut as signOutAndLeave } from '../utils/signOut.js';
 import { clearViewSnapshot } from '../utils/viewSession.js';
+import {
+  clearLocalCache,
+  getCachedListSync,
+  listCacheKeyForState,
+  patchCachedListSync,
+  saveCachedAccounts,
+  saveCachedFolders,
+  saveCachedUnreadCounts,
+} from '../utils/localCache.js';
 import { mergeCountSnapshots, adjustCountPending, expireCountPending, nextCountDeadline, settleCountPending, displayCountSnapshot, mergeFolderSnapshots } from '../utils/countSnapshots.js';
 import { resolveSelectedAccount, pruneFolders } from '../utils/accountScope.js';
 import { UNDO_COMMIT_DELAY_MS } from '../utils/undoableAction.js';
@@ -94,6 +103,8 @@ function readGtdCollapsedSections() {
 }
 
 let pendingCountTimer;
+let liveAccountsLoaded = false;
+let liveUnreadCountsLoaded = false;
 
 // The Scheduled view's state (#543), cleared with the user's other mail state on a sign-out or
 // a lock: subjects and recipients are the user's content.
@@ -144,13 +155,18 @@ export const useStore = create((set, get) => ({
       cancelPendingPrefSave();
       clearTimeout(pendingCountTimer);
       pendingCountTimer = null;
+      liveAccountsLoaded = false;
+      liveUnreadCountsLoaded = false;
       // AI runs deliberately outlive the message pane, so nothing else would stop one here. A
       // run that outlived a logout would finish and write the previous user's result into this
       // device's cache, under their message id, for whoever signs in next.
       aiRuns.abortAll();
       // The message remembered for the lock screen is the leaving user's too.
       if (get().user) localStorage.removeItem('mailflow_locked_message');
-      if (get().user || !user) clearViewSnapshot();
+      if (get().user || !user) {
+        clearViewSnapshot();
+        clearLocalCache();
+      }
     }
     set(state => ({
       user,
@@ -199,6 +215,7 @@ export const useStore = create((set, get) => ({
     // this message for whoever signs in next.
     localStorage.removeItem('mailflow_locked_message');
     clearViewSnapshot();
+    clearLocalCache();
     let loggedOut = false;
     await signOutAndLeave({
       setUser: get().setUser,
@@ -244,6 +261,9 @@ export const useStore = create((set, get) => ({
       const { selectedMessageId } = get();
       if (selectedMessageId) localStorage.setItem('mailflow_locked_message', selectedMessageId);
       clearViewSnapshot();
+      clearLocalCache();
+      liveAccountsLoaded = false;
+      liveUnreadCountsLoaded = false;
       localStorage.setItem('mailflow_locked', '1');
       clearTimeout(pendingCountTimer);
       pendingCountTimer = null;
@@ -313,6 +333,7 @@ export const useStore = create((set, get) => ({
   accounts: [],
   accountsReady: false, // true once the initial getAccounts() call has resolved
   setAccounts: (accounts) => {
+    liveAccountsLoaded = true;
     // Every refresh of the account list is also the moment to notice that the selected
     // account has been deleted. Without this the client stays pinned to a dead id forever,
     // because localStorage restores it on every load. See utils/accountScope.js.
@@ -324,6 +345,10 @@ export const useStore = create((set, get) => ({
       localStorage.setItem('mailflow_selected_account', '');
       localStorage.setItem('mailflow_selected_folder', 'INBOX');
     }
+    const cur = get();
+    if (!cur.isLocked && cur.user?.id != null) {
+      saveCachedAccounts(cur.user.id, accounts);
+    }
     set(state => ({
       accounts, accountsReady: true, selectedAccountId,
       ...(reselected ? { selectedFolder: 'INBOX' } : {}),
@@ -331,6 +356,57 @@ export const useStore = create((set, get) => ({
       unreadCounts: displayCountSnapshot(state.serverUnreadCounts, state.pendingCounts, accounts),
     }));
   },
+  // Applies an IndexedDB boot snapshot without overwriting any slice that live server responses
+  // have already populated.
+  hydrateFromCache: (userId, snapshot) => set(state => {
+    if (!snapshot || state.isLocked || state.user?.id !== userId) return {};
+    const patch = {};
+    const nextAccounts = (!liveAccountsLoaded && !state.accountsReady && Array.isArray(snapshot.accounts) && snapshot.accounts.length > 0)
+      ? snapshot.accounts
+      : state.accounts;
+    if (nextAccounts !== state.accounts) {
+      const selectedAccountId = resolveSelectedAccount(nextAccounts, state.selectedAccountId);
+      patch.accounts = nextAccounts;
+      patch.accountsReady = true;
+      patch.selectedAccountId = selectedAccountId;
+      if (selectedAccountId !== state.selectedAccountId) patch.selectedFolder = 'INBOX';
+    }
+    if (snapshot.folders && typeof snapshot.folders === 'object') {
+      const mergedFolders = { ...state.folders };
+      let changed = false;
+      for (const [acctId, list] of Object.entries(snapshot.folders)) {
+        if (!mergedFolders[acctId] && Array.isArray(list)) {
+          mergedFolders[acctId] = list;
+          changed = true;
+        }
+      }
+      if (changed) patch.folders = pruneFolders(mergedFolders, nextAccounts);
+    }
+    if (!liveUnreadCountsLoaded && snapshot.unreadCounts && typeof snapshot.unreadCounts === 'object') {
+      const server = mergeCountSnapshots(state.serverUnreadCounts, snapshot.unreadCounts);
+      patch.serverUnreadCounts = server;
+      patch.unreadCounts = displayCountSnapshot(server, state.pendingCounts, nextAccounts);
+      if (typeof snapshot.unreadCounts.snoozed === 'number') patch.snoozedCount = snapshot.unreadCounts.snoozed;
+      if (snapshot.unreadCounts.scheduled && typeof snapshot.unreadCounts.scheduled.pending === 'number') {
+        patch.scheduledCount = snapshot.unreadCounts.scheduled.pending;
+        patch.scheduledAttention = Number(snapshot.unreadCounts.scheduled.attention) || 0;
+      }
+    }
+    const candidateState = { ...state, ...patch };
+    if (
+      state.messages.length === 0
+      && !state.searchQuery.trim()
+      && snapshot.list
+      && Array.isArray(snapshot.list.messages)
+      && snapshot.list.key === listCacheKeyForState(candidateState)
+    ) {
+      patch.messages = dedupeByIdentity(snapshot.list.messages);
+      patch.messagesTotal = snapshot.list.total ?? snapshot.list.messages.length;
+      patch.messagesOffset = snapshot.list.messages.length;
+      patch.hasMoreMessages = Boolean(snapshot.list.hasMore);
+    }
+    return Object.keys(patch).length ? patch : {};
+  }),
   updateAccount: (id, updates) => set(state => {
     const accounts = state.accounts.map(a => a.id === id ? { ...a, ...updates } : a);
     return { accounts, unreadCounts: displayCountSnapshot(state.serverUnreadCounts, state.pendingCounts, accounts) };
@@ -352,13 +428,21 @@ export const useStore = create((set, get) => ({
       // exactly like the in-box clear (X) button does.
       const navChanged = state.selectedAccountId !== accountId || state.selectedFolder !== folder;
       const wasScopedSearch = !!state.selectedAccountId && !state.searchAllFolders && !!state.searchQuery.trim();
+      const cached = !state.isLocked && state.user?.id != null
+        ? getCachedListSync(state.user.id, listCacheKeyForState(state, {
+            selectedAccountId: accountId,
+            selectedFolder: folder,
+            activeCategory: 'primary',
+          }))
+        : null;
       return {
         selectedAccountId: accountId,
         selectedFolder: folder,
         selectedMessageId: null,
-        messages: [],
-        messagesOffset: 0,
-        hasMoreMessages: true,
+        messages: cached ? dedupeByIdentity(cached.messages) : [],
+        messagesTotal: cached ? (cached.total ?? cached.messages.length) : state.messagesTotal,
+        messagesOffset: cached ? cached.messages.length : 0,
+        hasMoreMessages: cached ? Boolean(cached.hasMore) : true,
         messagesRefreshToken: state.messagesRefreshToken + 1,
         replyDrafts: {}, replyDraftRevision: state.replyDraftRevision + 1,
         expandedThreadId: null,
@@ -409,13 +493,23 @@ export const useStore = create((set, get) => ({
       const unread_count = counted.filter(s => !s.is_read).length;
       return { ...updated, unread_count, is_read: unread_count === 0 };
     });
+    if (!state.isLocked && state.user?.id != null && !state.searchQuery.trim()) {
+      patchCachedListSync(state.user.id, listCacheKeyForState(state), messages);
+    }
     return { messages, searchResults: state.searchResults.map(apply), threadMessages };
   }),
-  removeMessage: (id) => set(state => (noteRemoved(state, new Set([id])), {
-    messages: state.messages.filter(m => m.id !== id),
-    searchResults: state.searchResults.filter(m => m.id !== id),
-    selectedMessageId: state.selectedMessageId === id ? null : state.selectedMessageId,
-  })),
+  removeMessage: (id) => set(state => {
+    noteRemoved(state, new Set([id]));
+    const messages = state.messages.filter(m => m.id !== id);
+    if (!state.isLocked && state.user?.id != null && !state.searchQuery.trim()) {
+      patchCachedListSync(state.user.id, listCacheKeyForState(state), messages);
+    }
+    return {
+      messages,
+      searchResults: state.searchResults.filter(m => m.id !== id),
+      selectedMessageId: state.selectedMessageId === id ? null : state.selectedMessageId,
+    };
+  }),
   // Remove many messages in a single state update. Bulk triage (e.g. archiving ~40 rows)
   // otherwise calls removeMessage once per id, firing one store update — and, in a
   // non-virtualized list, one re-render — each, which stalls the UI. This collapses them
@@ -424,8 +518,12 @@ export const useStore = create((set, get) => ({
     const idSet = ids instanceof Set ? ids : new Set(ids);
     if (idSet.size === 0) return {};
     noteRemoved(state, idSet);
+    const messages = state.messages.filter(m => !idSet.has(m.id));
+    if (!state.isLocked && state.user?.id != null && !state.searchQuery.trim()) {
+      patchCachedListSync(state.user.id, listCacheKeyForState(state), messages);
+    }
     return {
-      messages: state.messages.filter(m => !idSet.has(m.id)),
+      messages,
       searchResults: state.searchResults.filter(m => !idSet.has(m.id)),
       selectedMessageId: idSet.has(state.selectedMessageId) ? null : state.selectedMessageId,
     };
@@ -455,8 +553,12 @@ export const useStore = create((set, get) => ({
     const missing = missingRows(state.messages, isThreadedList(state));
     if (missing.length === 0 && !state.searchQuery.trim()) return {};
     const missingFromSearch = missingRows(state.searchResults, isThreadedList(state, { search: true }));
+    const messages = missing.length ? sortList([...state.messages, ...missing]) : state.messages;
+    if (missing.length && !state.isLocked && state.user?.id != null && !state.searchQuery.trim()) {
+      patchCachedListSync(state.user.id, listCacheKeyForState(state), messages);
+    }
     return {
-      messages: missing.length ? sortList([...state.messages, ...missing]) : state.messages,
+      messages,
       searchResults: state.searchQuery.trim() && missingFromSearch.length
         ? sort([...state.searchResults, ...missingFromSearch])
         : state.searchResults,
@@ -498,12 +600,16 @@ export const useStore = create((set, get) => ({
   setScheduledHighlight: (id) => set({ scheduledHighlight: id || null }),
   setUnreadCounts: (counts) => set(state => {
     if (state.isLocked) return {};
+    liveUnreadCountsLoaded = true;
     const server = mergeCountSnapshots(state.serverUnreadCounts, counts);
     // Retire windows the server has now had a chance to observe, rather than waiting for the
     // backstop to expire them: the timer alone reverted the badge ~1-2s before the replacement
     // observation landed, which read as the count bouncing back on every read or move.
     const pending = settleCountPending(state.pendingCounts, server);
     if (!Object.keys(pending).length) { clearTimeout(pendingCountTimer); pendingCountTimer = null; }
+    if (state.user?.id != null) {
+      saveCachedUnreadCounts(state.user.id, server);
+    }
     return { serverUnreadCounts: server, pendingCounts: pending,
       unreadCounts: displayCountSnapshot(server, pending, state.accounts),
       ...(typeof counts?.snoozed === 'number' ? { snoozedCount: counts.snoozed } : {}),
@@ -533,9 +639,12 @@ export const useStore = create((set, get) => ({
   // Folder badges always show observed server values. Row-level read/move optimism
   // remains immediate; aggregate thread estimates must not overwrite these snapshots.
   folders: {},
-  setFolders: (accountId, folders) => set(state => state.isLocked ? {} : ({
-    folders: { ...state.folders, [accountId]: mergeFolderSnapshots(state.folders[accountId], folders) }
-  })),
+  setFolders: (accountId, folders) => set(state => {
+    if (state.isLocked) return {};
+    const nextFolders = { ...state.folders, [accountId]: mergeFolderSnapshots(state.folders[accountId], folders) };
+    if (state.user?.id != null) saveCachedFolders(state.user.id, nextFolders);
+    return { folders: nextFolders };
+  }),
 
   // Where a resync after the app resumes stands (utils/resumeRefresh.js), for the list to say so:
   // 'idle', 'syncing', 'failed' or 'retrying' (#748).

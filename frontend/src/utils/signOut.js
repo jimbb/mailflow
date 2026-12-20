@@ -16,7 +16,7 @@ export const SIGN_OUT_CLEARED_KEYS = [
   'mailflow_thread_inbox_sent', 'mailflow_threaded_search', 'mailflow_inline_quick_reply',
   // Folder shortcuts and the sender to use: they name the previous user's accounts and folders.
   'mailflow_favorite_folders', 'mailflow_recent_folders', 'mailflow_list_sort', 'mailflow_default_sender', 'mailflow_last_from_account',
-  'mailflow_view_session',
+  'mailflow_view_session', 'mailflow_boot_user',
 ];
 
 // Signing out from the sidebar and from the lock screen (#523). When the session signed in

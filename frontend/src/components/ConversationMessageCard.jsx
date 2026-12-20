@@ -128,23 +128,43 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
       setError(null);
       return;
     }
-    setLoading(true);
-    setError(null);
-    fetchMessageBodyWithRetry(message.id, {
-      load: (id, remoteImages) => api.getMessageBody(id, remoteImages),
-      isCancelled: () => !mountedRef.current,
-    })
-      .then(data => {
-        bodyCache.set(message.id, data);
-        if (mountedRef.current) setBody(data);
+    const fetchFromServer = () => {
+      setLoading(true);
+      setError(null);
+      fetchMessageBodyWithRetry(message.id, {
+        load: (id, remoteImages) => api.getMessageBody(id, remoteImages),
+        isCancelled: () => !mountedRef.current,
       })
-      .catch(err => {
-        if (!mountedRef.current) return;
-        setError(err.message);
-        // Let reopening try again rather than leaving the card permanently broken.
-        fetchedRef.current = null;
-      })
-      .finally(() => { if (mountedRef.current) setLoading(false); });
+        .then(data => {
+          bodyCache.set(message.id, data);
+          if (mountedRef.current) setBody(data);
+        })
+        .catch(err => {
+          if (!mountedRef.current) return;
+          setError(err.message);
+          // Let reopening try again rather than leaving the card permanently broken.
+          fetchedRef.current = null;
+        })
+        .finally(() => { if (mountedRef.current) setLoading(false); });
+    };
+
+    if (bodyCache.hasPersistent()) {
+      bodyCache.getAsync(message.id)
+        .then((diskCached) => {
+          if (!mountedRef.current) return;
+          if (diskCached) {
+            setBody(diskCached);
+            setError(null);
+            return;
+          }
+          fetchFromServer();
+        })
+        .catch(() => {
+          if (mountedRef.current) fetchFromServer();
+        });
+    } else {
+      fetchFromServer();
+    }
   }, [expanded, message.id]);
 
   const loadedBody = async () => body;

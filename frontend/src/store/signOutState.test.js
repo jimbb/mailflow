@@ -21,6 +21,7 @@ const { useStore } = await import('./index.js');
 const { api } = await import('../utils/api.js');
 const { SIGN_OUT_CLEARED_KEYS } = await import('../utils/signOut.js');
 const { VIEW_SESSION_KEY } = await import('../utils/viewSession.js');
+const { BOOT_USER_KEY, listCacheKeyForState, saveCachedBootUser } = await import('../utils/localCache.js');
 globalThis.window = new EventTarget();
 
 const s = () => useStore.getState();
@@ -80,10 +81,12 @@ test('nor the message that was open when the screen was locked', () => {
   // that was open when it was locked.
   sessionStorage.setItem(VIEW_SESSION_KEY, JSON.stringify({ userId: 'alice', searchQuery: 'secret', selectedMessageId: 'm1', savedAt: Date.now() }));
   localStorage.setItem(VIEW_SESSION_KEY, JSON.stringify({ userId: 'alice', searchQuery: 'secret', selectedMessageId: 'm1', savedAt: Date.now() }));
+  saveCachedBootUser({ id: 'alice', username: 'alice' });
   s().setSelectedMessage('m1');
   s().setLocked(true);
   assert.equal(sessionStorage.getItem(VIEW_SESSION_KEY), null);
   assert.equal(localStorage.getItem(VIEW_SESSION_KEY), null);
+  assert.equal(localStorage.getItem(BOOT_USER_KEY), null);
   sessionExpires();
   s().setUser({ id: 'bob' });
   assert.equal(s().selectedMessageId, null);
@@ -213,4 +216,32 @@ test('locking sends actions still in their undo window before the lock request',
     api.bulkArchive = realArchive;
     s().setLocked(false);
   }
+});
+
+test('hydrateFromCache fills empty slices without overwriting live data, and ignores mismatched users or locked state', () => {
+  s().setUser({ id: 'alice' });
+  useStore.setState({ selectedAccountId: null, selectedFolder: 'INBOX', messages: [], accounts: [], accountsReady: false, folders: {} });
+  const key = listCacheKeyForState(s());
+  const snapshot = {
+    accounts: [{ id: 'a1', enabled: true, include_in_unified: true }],
+    folders: { a1: [{ path: 'INBOX' }] },
+    unreadCounts: { total: 4, byAccount: { a1: 4 }, snapshots: { a1: { revision: '1', known: true, observedAt: new Date().toISOString() } } },
+    list: { key, messages: [{ id: 'm1', account_id: 'a1', subject: 'Cached' }], total: 10, hasMore: true },
+  };
+  s().hydrateFromCache('bob', snapshot);
+  assert.equal(s().accounts.length, 0, 'wrong user snapshot is ignored');
+
+  s().hydrateFromCache('alice', snapshot);
+  assert.equal(s().accountsReady, true);
+  assert.equal(s().accounts.length, 1);
+  assert.equal(s().folders.a1.length, 1);
+  assert.equal(s().messages[0].id, 'm1');
+  assert.equal(s().unreadCounts.total, 4);
+
+  // Live accounts and messages are never overwritten by a late cache hydration.
+  s().setAccounts([{ id: 'a-live', enabled: true, include_in_unified: true }]);
+  s().setMessages([{ id: 'm-live', account_id: 'a-live', subject: 'Live' }]);
+  s().hydrateFromCache('alice', snapshot);
+  assert.equal(s().accounts[0].id, 'a-live');
+  assert.equal(s().messages[0].id, 'm-live');
 });

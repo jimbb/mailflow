@@ -475,22 +475,31 @@ export default function MailApp() {
       }
       const expectedSearch = useStore.getState().searchQuery;
       if (snapshot.selectedMessageId && !cur.selectedMessageId) {
-        try {
-          const msg = await api.resolveMessage(snapshot.selectedMessageId);
+        const cachedRow = !expectedSearch
+          ? useStore.getState().messages.find(m => m.id === snapshot.selectedMessageId)
+          : null;
+        if (cachedRow) {
           const latest = useStore.getState();
-          if (
-            !cancelled
-            && latest.user?.id === bootState.user.id
-            && !latest.isLocked
-            && !latest.selectedMessageId
-            && (latest.selectedAccountId ?? null) === expectedAccount
-            && latest.selectedFolder === expectedFolder
-            && latest.searchQuery === expectedSearch
-          ) {
-            latest.setThreadMessages(`__dl_${msg.id}`, [msg]);
-            setSelectedMessage(msg.id);
-          }
-        } catch { /* message deleted or inaccessible — stay on the restored list/search */ }
+          latest.setThreadMessages(`__dl_${cachedRow.id}`, [cachedRow]);
+          setSelectedMessage(cachedRow.id);
+        } else {
+          try {
+            const msg = await api.resolveMessage(snapshot.selectedMessageId);
+            const latest = useStore.getState();
+            if (
+              !cancelled
+              && latest.user?.id === bootState.user.id
+              && !latest.isLocked
+              && !latest.selectedMessageId
+              && (latest.selectedAccountId ?? null) === expectedAccount
+              && latest.selectedFolder === expectedFolder
+              && latest.searchQuery === expectedSearch
+            ) {
+              latest.setThreadMessages(`__dl_${msg.id}`, [msg]);
+              setSelectedMessage(msg.id);
+            }
+          } catch { /* message deleted or inaccessible — stay on the restored list/search */ }
+        }
       }
       finishRestore();
     });
