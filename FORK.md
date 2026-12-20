@@ -12,6 +12,11 @@ Keep this file current: a pull request that adds a feature to this fork adds its
 
 ## Compose and AI
 
+- **Pasting `mailto:` links strips the prefix automatically** (#24, upstream #925). Copying an
+  email link and pasting or dropping it into To, Cc or Bcc strips the `mailto:` scheme (as well
+  as percent-encoding and non-recipient query parameters like `?subject=`), extracts any `?to=`
+  addresses, and splits multi-address pastes into individual chips while keeping commas inside
+  quoted display names intact. Code: `frontend/src/utils/recipientInput.js`.
 - **`/` opens the AI prompt, at the bottom of the composer** (#18, fork only). Typing `/` on an
   empty line of the rich editor opens the AI prompt instead of typing the character: Reply with
   AI in a reply, Write draft otherwise. The prompt now sits at the bottom of the composer, above
