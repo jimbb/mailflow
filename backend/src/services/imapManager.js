@@ -5544,25 +5544,75 @@ export class ImapManager {
             alertMessages: alertMessages.slice(-5), alertCount,
           }, account.user_id);
           if (newMessages.length > 0) broadcastedNewMessages = true;
-          // Notifications — INBOX only, alert-eligible messages only. Non-inbox folder syncs
-          // (Archive, Spam, on-demand) can surface old or filtered messages; sending push
-          // for them or for mark_read-silenced messages would be misleading.
-          // Fire-and-forget: push errors are non-fatal.
-          if (folder === 'INBOX' && alertMessages.length > 0) {
-            notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount });
-          }
           // Pre-warm the body cache for newly arrived messages so clicking one
           // immediately after receipt doesn't require a live IMAP fetch.
           // Only do this for small batches (periodic new mail, not initial bulk sync),
           // and let provider profiles cap or disable the work when BODY[] is sensitive.
           const prefetchProfile = providerProfile(account);
-          if (newArrivalMessages.length > 0 && prefetchProfile.prefetchNewBodies !== false) {
+          const canPrefetch = newArrivalMessages.length > 0 && prefetchProfile.prefetchNewBodies !== false;
+          let msgsToCache = [];
+          let resolveLatestSnippet = null;
+          let latestSnippetPromise = null;
+          const latestAlert = folder === 'INBOX' && alertCount === 1 ? alertMessages[0] : null;
+          const waitForSnippet = Boolean(
+            canPrefetch
+            && latestAlert?.id
+            && !String(latestAlert.snippet || '').trim()
+          );
+          if (canPrefetch) {
             const warmLimit = Math.max(1, Number(prefetchProfile.prefetchNewBodiesLimit) || newArrivalMessages.length);
-            const msgsToCache = newArrivalMessages.slice(-warmLimit);
+            // Newest first so the latest alert's body and snippet land first.
+            msgsToCache = newArrivalMessages.slice(-warmLimit).reverse();
+            const includesLatest = waitForSnippet && msgsToCache.some(m => m.id === latestAlert.id);
+            if (includesLatest) {
+              latestSnippetPromise = new Promise((resolve) => { resolveLatestSnippet = resolve; });
+            }
             setImmediate(() => {
-              this.prefetchNewMessageBodies(account, msgsToCache)
-                .catch(err => console.warn(`Body prefetch error for ${logAccount(account)}:`, err.message));
+              this.prefetchNewMessageBodies(account, msgsToCache, {
+                onMessageDone: includesLatest
+                  ? (id, snip) => {
+                      if (id === latestAlert.id && resolveLatestSnippet) {
+                        const done = resolveLatestSnippet;
+                        resolveLatestSnippet = null;
+                        done(snip || '');
+                      }
+                    }
+                  : undefined,
+              })
+                .catch(err => console.warn(`Body prefetch error for ${logAccount(account)}:`, err.message))
+                .finally(() => {
+                  if (resolveLatestSnippet) {
+                    const done = resolveLatestSnippet;
+                    resolveLatestSnippet = null;
+                    done('');
+                  }
+                });
             });
+          }
+
+          // Notifications — INBOX only, alert-eligible messages only. Non-inbox folder syncs
+          // (Archive, Spam, on-demand) can surface old or filtered messages; sending push
+          // for them or for mark_read-silenced messages would be misleading.
+          // Fire-and-forget: push errors are non-fatal.
+          if (folder === 'INBOX' && alertMessages.length > 0) {
+            if (latestSnippetPromise) {
+              // Wait briefly for the body prefetch to extract a snippet so Web Push includes
+              // a body preview even for envelope-only providers (without ever dropping alerts).
+              let timer;
+              Promise.race([
+                latestSnippetPromise,
+                new Promise((resolve) => { timer = setTimeout(() => resolve(''), 4000); }),
+              ]).then((snip) => {
+                clearTimeout(timer);
+                const enriched = snip ? [{ ...latestAlert, snippet: snip }] : alertMessages;
+                notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages: enriched, alertCount });
+              }).catch(() => {
+                clearTimeout(timer);
+                notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount });
+              });
+            } else {
+              notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount });
+            }
           }
 
           // Auto-learn senders from new inbound mail (fire-and-forget).
@@ -7014,15 +7064,19 @@ export class ImapManager {
   // Called in the background (via setImmediate) so it doesn't block the sync path.
   // By the time the user clicks the email (typically 2–10s later), the body is already
   // in the DB and the click returns instantly without a live IMAP round-trip.
-  async prefetchNewMessageBodies(account, messages) {
+  async prefetchNewMessageBodies(account, messages, { onMessageDone } = {}) {
     for (const msg of messages) {
+      let resolvedSnippet = '';
       try {
         // Skip if body already cached (concurrent click may have triggered this too)
         const existing = await query(
-          'SELECT id FROM messages WHERE id = $1 AND (body_html IS NOT NULL OR body_text IS NOT NULL)',
+          'SELECT id, snippet FROM messages WHERE id = $1 AND (body_html IS NOT NULL OR body_text IS NOT NULL)',
           [msg.id]
         );
-        if (existing.rows.length) continue;
+        if (existing.rows.length) {
+          resolvedSnippet = existing.rows[0].snippet || '';
+          continue;
+        }
 
         const { html, text, attachments, cidsComplete } = await this.fetchMessageBody(
           account, msg.uid, msg.folder || 'INBOX', { background: true }
@@ -7030,17 +7084,20 @@ export class ImapManager {
         const safeHtml = (html && sanitizeEmail(html)) || null;
         if (safeHtml || text) {
           const snip = snippetFromBody(text, safeHtml || html);
+          resolvedSnippet = sanitizeStr(snip) || '';
           await query(
             `UPDATE messages
              SET body_html = $1, body_text = $2, attachments = $3,
                  snippet = CASE WHEN $5 != '' THEN $5 ELSE snippet END
              WHERE id = $4`,
             // Marked when fetched completely, so it is not fetched again for its images (utils/cidRefs.js).
-            [sanitizeStr(settleCids(safeHtml, cidsComplete)), sanitizeStr(text), JSON.stringify(attachments || []), msg.id, sanitizeStr(snip)]
+            [sanitizeStr(settleCids(safeHtml, cidsComplete)), sanitizeStr(text), JSON.stringify(attachments || []), msg.id, resolvedSnippet]
           );
         }
       } catch (err) {
         console.warn(`Body prefetch failed for uid ${msg.uid}:`, err.message);
+      } finally {
+        try { onMessageDone?.(msg.id, resolvedSnippet); } catch { /* non-fatal */ }
       }
     }
   }

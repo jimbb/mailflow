@@ -204,9 +204,10 @@ self.addEventListener('push', (event) => {
             // Mark as read / Archive act on the one message the card is about (#689).
             // Browsers that don't support actions (Safari) drop them and show the card as before.
             ...(messageId ? { actions: MESSAGE_ACTIONS } : {}),
-            // Replace any existing MailFlow notification so rapid arrivals
-            // don't stack unboundedly in the notification center.
-            tag:      'mailflow-new-mail',
+            // Give each single-message push its own tag so separate emails stack in the
+            // notification center instead of overwriting one another; multi-message summaries
+            // coalesce under a single tag.
+            tag:      messageId ? `mailflow-msg-${messageId}` : 'mailflow-new-mail',
             renotify: true,
           })
         );
