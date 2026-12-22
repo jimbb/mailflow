@@ -706,7 +706,22 @@ describe('InlineQuickReply', () => {
     assert.equal(inst.tagName, 'TEXTAREA');
     assert.equal(inst.maxLength, MAX_INSTRUCTION_CHARS);
 
+    let mockHeight = 26;
+    Object.defineProperty(inst, 'scrollHeight', { configurable: true, get: () => mockHeight });
+    mockHeight = 92;
+    await setTextarea(inst, 'Line 1\nLine 2\nLine 3\nLine 4');
+    assert.equal(inst.style.height, '92px', 'instruction textarea auto-expands with multiline text');
+    assert.equal(inst.style.overflowY, 'hidden');
+
+    mockHeight = 240;
+    await setTextarea(inst, 'Long line\n'.repeat(14));
+    assert.equal(inst.style.height, '144px', 'instruction textarea caps at maxHeight');
+    assert.equal(inst.style.overflowY, 'auto', 'instruction textarea scrolls past maxHeight');
+
+    mockHeight = 44;
     await setTextarea(inst, 'Line 1\nLine 2');
+    assert.equal(inst.style.height, '44px', 'instruction textarea shrinks cleanly when shortened');
+    assert.equal(inst.style.overflowY, 'hidden');
 
     // Shift+Enter must NOT submit
     await React.act(async () => {
@@ -732,6 +747,14 @@ describe('InlineQuickReply', () => {
     assert.equal(aiCalls.length, 1);
     assert.equal(aiCalls[0].purpose, 'reply');
     assert.equal(replyBox().value, 'Generated reply');
+
+    // Sending clears and closes the AI instruction bar so the next reply starts clean
+    await click(btnByText('compose.send', qr()));
+    await flush(40);
+    assert.equal(instructionBox(), null, 'sending closes the AI instruction bar');
+    await click(btnByLabel('compose.toolbar.aiAssist', qr()));
+    await click([...qr().querySelectorAll('[role="menuitem"]')].find(b => b.textContent === 'compose.toolbar.aiReply'));
+    assert.equal(instructionBox().value, '', 'reopening after send starts with an empty instruction');
 
     // Escape closes instruction textarea
     await React.act(async () => {

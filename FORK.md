@@ -12,6 +12,13 @@ Keep this file current: a pull request that adds a feature to this fork adds its
 
 ## Compose and AI
 
+- **Multi-row auto-expanding AI prompt input** (#27, fork only). The composer's AI instruction
+  box (`ComposeAiPanel`, used for Reply with AI and Write draft on desktop and mobile) is a
+  multi-row `<textarea>` that auto-expands up to 144 px (scrolling vertically past that cap) and
+  shrinks back when cleared or reopened, using the same border-box-aware auto-resize helper as
+  the inline quick reply (`Enter` generates, `Shift+Enter` inserts a newline). Code:
+  `frontend/src/utils/textareaResize.js`, `frontend/src/components/ComposeModal.jsx`,
+  `frontend/src/components/InlineQuickReply.jsx`.
 - **Pasting `mailto:` links strips the prefix automatically** (#24, upstream #925). Copying an
   email link and pasting or dropping it into To, Cc or Bcc strips the `mailto:` scheme (as well
   as percent-encoding and non-recipient query parameters like `?subject=`), extracts any `?to=`

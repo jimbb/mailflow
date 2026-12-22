@@ -49,6 +49,7 @@ import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
 import { buildAiDraftPrompt } from '../utils/aiDraft.js';
 import { buildAiRewritePrompt } from '../utils/aiRewrite.js';
 import { createAiSlashHandlers } from '../utils/aiSlashPrompt.js';
+import { resizeAutoTextarea, observeTextareaResize } from '../utils/textareaResize.js';
 import { stripTags } from '../utils/stripTags.js';
 import { aiTextToHtml } from '../utils/aiText.js';
 import { browserTimeZone, checkSendAt, formatSendAt } from '../utils/scheduleTimes.js';
@@ -3939,6 +3940,12 @@ function ColorMenuSection({ title, colors, activeColor, onColor, onClear, clearL
 // draft can be asked for again in other words.
 function ComposeAiPanel({ panel, mobile = false, keyboardOpen = false, inputRef, onInstructionChange, onGenerate, onApply, onClose }) {
   const { t } = useTranslation();
+  const localInputRef = useRef(null);
+  const setTextareaRef = useCallback((node) => {
+    localInputRef.current = node;
+    if (typeof inputRef === 'function') inputRef(node);
+    else if (inputRef) inputRef.current = node;
+  }, [inputRef]);
   const busy = panel.status === 'reading' || panel.status === 'generating';
   const buttonBase = mobile
     ? { fontSize: 13, padding: '8px 18px', borderRadius: 8, cursor: 'pointer', WebkitTapHighlightColor: 'transparent' }
@@ -3948,9 +3955,22 @@ function ComposeAiPanel({ panel, mobile = false, keyboardOpen = false, inputRef,
   const generate = () => { if (!busy) onGenerate(panel.instruction); };
   const replying = panel.action === 'reply';
   const hasInstruction = replying || panel.action === 'draft';
+  const instructionMinHeight = mobile ? 40 : 30;
+  const instructionMaxHeight = 144;
   const title = replying ? t('compose.toolbar.aiReply')
     : panel.action === 'draft' ? t('compose.toolbar.aiWriteDraft')
       : t('compose.toolbar.aiPanelTitle');
+
+  useLayoutEffect(() => {
+    if (!hasInstruction) return;
+    resizeAutoTextarea(localInputRef.current, { minHeight: instructionMinHeight, maxHeight: instructionMaxHeight });
+  }, [hasInstruction, panel.instruction, instructionMinHeight, instructionMaxHeight]);
+
+  useEffect(() => (
+    hasInstruction
+      ? observeTextareaResize(localInputRef.current, { minHeight: instructionMinHeight, maxHeight: instructionMaxHeight })
+      : undefined
+  ), [hasInstruction, instructionMinHeight, instructionMaxHeight]);
 
   return (
     <div
@@ -3975,14 +3995,19 @@ function ComposeAiPanel({ panel, mobile = false, keyboardOpen = false, inputRef,
         >×</button>
       </div>
       {hasInstruction && (
-        <div style={{ display: 'flex', gap: 8, marginBottom: panel.status === 'input' ? 0 : 8 }}>
-          <input
-            ref={inputRef}
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, marginBottom: panel.status === 'input' ? 0 : 8 }}>
+          <textarea
+            ref={setTextareaRef}
+            rows={1}
             autoFocus
             value={panel.instruction}
             onChange={e => onInstructionChange(e.target.value)}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.nativeEvent?.isComposing && !e.isComposing) {
+              if (
+                e.key === 'Enter'
+                && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+                && !e.nativeEvent?.isComposing && !e.isComposing
+              ) {
                 e.preventDefault();
                 generate();
               } else if (e.key === 'Escape') {
@@ -4003,9 +4028,23 @@ function ComposeAiPanel({ panel, mobile = false, keyboardOpen = false, inputRef,
             aria-label={replying ? t('compose.toolbar.aiReplyInstruction') : t('compose.toolbar.aiDraftInstruction')}
             maxLength={MAX_INSTRUCTION_CHARS}
             style={{
-              flex: 1, minWidth: 0, background: 'var(--bg-tertiary)', border: '1px solid var(--border)',
-              borderRadius: mobile ? 8 : 6, padding: mobile ? '8px 10px' : '5px 8px',
-              color: 'var(--text-primary)', fontSize: mobile ? 16 : 12, outline: 'none',
+              flex: 1,
+              minWidth: 0,
+              minHeight: instructionMinHeight,
+              maxHeight: instructionMaxHeight,
+              display: 'block',
+              boxSizing: 'border-box',
+              resize: 'none',
+              overflowY: 'auto',
+              background: 'var(--bg-tertiary)',
+              border: '1px solid var(--border)',
+              borderRadius: mobile ? 8 : 6,
+              padding: mobile ? '8px 10px' : '5px 8px',
+              color: 'var(--text-primary)',
+              font: 'inherit',
+              fontSize: mobile ? 16 : 12,
+              lineHeight: mobile ? 1.4 : 1.45,
+              outline: 'none',
             }}
           />
           <button onClick={generate} disabled={busy} style={{ ...primary, flexShrink: 0, opacity: busy ? 0.6 : 1, cursor: busy ? 'default' : 'pointer' }}>
@@ -4032,7 +4071,7 @@ function ComposeAiPanel({ panel, mobile = false, keyboardOpen = false, inputRef,
       {panel.status === 'error' ? (
         <div role="alert" style={{ fontSize: 12, color: 'var(--red)' }}>{t('compose.toolbar.aiError', { message: panel.text })}</div>
       ) : panel.text ? (
-        <div style={{ fontSize: 13, color: 'var(--text-primary)', whiteSpace: 'pre-wrap', maxHeight: 160, overflowY: 'auto', lineHeight: 1.5 }}>
+        <div style={{ fontSize: 13, color: 'var(--text-primary)', whiteSpace: 'pre-wrap', maxHeight: mobile && keyboardOpen ? 100 : 160, overflowY: 'auto', lineHeight: 1.5 }}>
           {panel.text}
         </div>
       ) : null}
