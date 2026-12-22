@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useStore } from '../store/index.js';
@@ -22,6 +22,7 @@ import {
 import { aiSenderNote, signatureText } from '../utils/aiSenderNote.js';
 import { buildAiRewritePrompt } from '../utils/aiRewrite.js';
 import { isEmptyLineAt, shouldOpenQuickReplyAiOnSlashKey } from '../utils/aiSlashPrompt.js';
+import { resizeAutoTextarea, observeTextareaResize } from '../utils/textareaResize.js';
 import { extractReplyDraftText, matchQuickReplyDraftMode } from '../utils/quickReplyDraft.js';
 import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
 import { AiReplyIcon, ChevronIcon } from './MessageActions.jsx';
@@ -48,21 +49,8 @@ function shortAddressLabel(list = []) {
     .join(', ');
 }
 
-function resizeTextarea(el) {
-  if (!el || !el.style) return;
-  el.style.height = 'auto';
-  if (el.scrollHeight > 0) {
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 52), 180)}px`;
-  }
-}
-
-function resizeInstructionTextarea(el) {
-  if (!el || !el.style) return;
-  el.style.height = 'auto';
-  if (el.scrollHeight > 0) {
-    el.style.height = `${Math.min(Math.max(el.scrollHeight, 30), 144)}px`;
-  }
-}
+const REPLY_TEXTAREA_BOUNDS = { minHeight: 52, maxHeight: 180 };
+const INSTRUCTION_MAX_HEIGHT = 144;
 
 function scheduleUnrefTimer(fn, ms, trackerRef) {
   const handle = setTimeout(() => {
@@ -433,11 +421,24 @@ export default function InlineQuickReply({
     textareaRef.current?.focus();
   }, [focusToken, mode]);
 
+  const instructionMinHeight = isMobile ? 38 : 30;
+
   // The AI writes into the box as it streams, so it is sized from the text, not from keystrokes.
-  useEffect(() => { resizeTextarea(textareaRef.current); }, [draftText]);
-  useEffect(() => {
-    if (aiOpen) resizeInstructionTextarea(aiInstructionRef.current);
-  }, [aiInstruction, aiOpen]);
+  useLayoutEffect(() => {
+    resizeAutoTextarea(textareaRef.current, REPLY_TEXTAREA_BOUNDS);
+  }, [draftText]);
+  useEffect(() => observeTextareaResize(textareaRef.current, REPLY_TEXTAREA_BOUNDS), []);
+
+  useLayoutEffect(() => {
+    if (aiOpen) {
+      resizeAutoTextarea(aiInstructionRef.current, { minHeight: instructionMinHeight, maxHeight: INSTRUCTION_MAX_HEIGHT });
+    }
+  }, [aiInstruction, aiOpen, instructionMinHeight]);
+  useEffect(() => (
+    aiOpen
+      ? observeTextareaResize(aiInstructionRef.current, { minHeight: instructionMinHeight, maxHeight: INSTRUCTION_MAX_HEIGHT })
+      : undefined
+  ), [aiOpen, instructionMinHeight]);
 
   useEffect(() => {
     if (!aiMenuOpen) return undefined;
@@ -770,6 +771,8 @@ export default function InlineQuickReply({
         setDraftText('');
         setDraftStatus('');
         setError('');
+        setAiOpen(false);
+        setAiInstruction('');
       }
     } finally {
       if (mountedRef.current) setPoppingOut(false);
@@ -852,6 +855,8 @@ export default function InlineQuickReply({
           setDraftStatus('');
           setError('');
           setAi(null);
+          setAiOpen(false);
+          setAiInstruction('');
         }
       }
 
@@ -1246,9 +1251,10 @@ export default function InlineQuickReply({
         onKeyDown={handleKeyDown}
         style={{
           width: '100%',
+          display: 'block',
           boxSizing: 'border-box',
-          minHeight: 52,
-          maxHeight: 180,
+          minHeight: REPLY_TEXTAREA_BOUNDS.minHeight,
+          maxHeight: REPLY_TEXTAREA_BOUNDS.maxHeight,
           resize: 'none',
           overflowY: 'auto',
           background: 'var(--bg-primary)',
@@ -1276,7 +1282,11 @@ export default function InlineQuickReply({
             aria-label={t('compose.toolbar.aiReplyInstruction')}
             onChange={(e) => setAiInstruction(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing && !e.isComposing) {
+              if (
+                e.key === 'Enter'
+                && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+                && !e.nativeEvent?.isComposing && !e.isComposing
+              ) {
                 e.preventDefault();
                 void handleAiDraft();
               } else if (e.key === 'Escape') {
@@ -1297,8 +1307,9 @@ export default function InlineQuickReply({
             style={{
               flex: 1,
               minWidth: 0,
-              minHeight: 30,
-              maxHeight: 144,
+              minHeight: instructionMinHeight,
+              maxHeight: INSTRUCTION_MAX_HEIGHT,
+              display: 'block',
               resize: 'none',
               overflowY: 'auto',
               boxSizing: 'border-box',
@@ -1308,8 +1319,8 @@ export default function InlineQuickReply({
               borderRadius: 6,
               padding: '6px 10px',
               font: 'inherit',
-              fontSize: 12,
-              lineHeight: 1.45,
+              fontSize: isMobile ? 16 : 12,
+              lineHeight: isMobile ? 1.4 : 1.45,
               outline: 'none',
             }}
           />
@@ -1317,7 +1328,7 @@ export default function InlineQuickReply({
             type="button"
             onClick={handleAiDraft}
             disabled={aiBusy || sending}
-            style={{ ...modeBtnStyle(true), padding: isMobile ? '6px 12px' : '4px 10px', cursor: aiBusy || sending ? 'default' : 'pointer' }}
+            style={{ ...modeBtnStyle(true), flexShrink: 0, padding: isMobile ? '6px 12px' : '4px 10px', cursor: aiBusy || sending ? 'default' : 'pointer' }}
           >
             {t('compose.toolbar.aiReplyGenerate')}
           </button>

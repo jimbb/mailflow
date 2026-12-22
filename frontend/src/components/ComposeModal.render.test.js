@@ -1104,9 +1104,12 @@ describe('Reply with AI', () => {
   const button = (text) => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === text);
   const press = (el) => React.act(async () => { el.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true })); });
   const click = (el) => React.act(async () => { el.dispatchEvent(new window.MouseEvent('click', { bubbles: true })); });
-  const instructionField = () => document.querySelector('input[aria-label="compose.toolbar.aiReplyInstruction"]');
+  const instructionField = () => document.querySelector('textarea[aria-label="compose.toolbar.aiReplyInstruction"]');
   async function typeInto(input, text) {
-    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    const proto = input.tagName === 'TEXTAREA'
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+    const setValue = Object.getOwnPropertyDescriptor(proto, 'value').set;
     await React.act(async () => {
       setValue.call(input, text);
       input.dispatchEvent(new window.Event('input', { bubbles: true }));
@@ -1414,7 +1417,7 @@ describe('Reply with AI', () => {
     });
   });
 
-  const draftInstructionField = () => document.querySelector('input[aria-label="compose.toolbar.aiDraftInstruction"]');
+  const draftInstructionField = () => document.querySelector('textarea[aria-label="compose.toolbar.aiDraftInstruction"]');
 
   describe('in a new message', () => {
     before(() => mount({ accountId: 'acct', to: ['Bob <bob@example.invalid>'], cc: [], subject: 'Quote', body: '' }));
@@ -1603,11 +1606,108 @@ describe('Reply with AI', () => {
         vv.height = 844;
         await React.act(async () => { listeners.get('resize')?.(); });
         assert.match(panel.style.padding, /var\(--sab\)/, 'restores --sab bottom padding once keyboard closes');
+
+        // Mobile instruction textarea uses 16px font, minHeight 40px, and auto-expands/shrinks.
+        const field = instructionField();
+        assert.equal(field.tagName, 'TEXTAREA');
+        assert.equal(field.style.fontSize, '16px');
+        assert.equal(field.style.minHeight, '40px');
+        assert.equal(field.style.maxHeight, '144px');
+        assert.equal(field.parentElement.style.alignItems, 'flex-end');
+        let mockHeight = 38;
+        Object.defineProperty(field, 'scrollHeight', { configurable: true, get: () => mockHeight });
+        mockHeight = 96;
+        await typeInto(field, 'First paragraph\nSecond paragraph\nThird paragraph');
+        assert.equal(field.style.height, '96px');
+        assert.equal(field.style.overflowY, 'hidden');
+        mockHeight = 220;
+        await typeInto(field, 'Line\n'.repeat(12));
+        assert.equal(field.style.height, '144px');
+        assert.equal(field.style.overflowY, 'auto');
+        mockHeight = 36;
+        await typeInto(field, '');
+        assert.equal(field.style.height, '40px');
+        assert.equal(field.style.overflowY, 'hidden');
       } finally {
         await unmount();
         Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: width });
         Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: height });
         Object.defineProperty(window, 'visualViewport', { configurable: true, writable: true, value: prevVv });
+      }
+    });
+
+    test('Reply with AI instruction renders as an auto-expanding multiline textarea with Shift+Enter newline and clean shrink/reset', async () => {
+      const askedBefore = chats.length;
+      await mount({
+        accountId: 'acct', isReply: true, aiReply: true, subject: 'Re: Artwork', body: '', cc: [],
+        to: [ANA], originalFrom: [ANA], inReplyTo: '<m3@example.invalid>',
+        quotedBody: '\n\n---\nOn 10/3/2026, Ana wrote:\n> Done, the logo is bigger now. Can you approve?',
+      });
+      try {
+        assert.equal(document.querySelector('input[aria-label="compose.toolbar.aiReplyInstruction"]'), null, 'no single-row input');
+        const field = instructionField();
+        assert.ok(field, 'renders a textarea for Reply with AI');
+        assert.equal(field.tagName, 'TEXTAREA');
+        assert.equal(field.rows, 1);
+        assert.equal(field.style.minHeight, '30px');
+        assert.equal(field.style.maxHeight, '144px');
+        assert.equal(field.parentElement.style.alignItems, 'flex-end', 'Generate button stays bottom-aligned as textarea grows');
+
+        let mockScrollHeight = 28;
+        Object.defineProperty(field, 'scrollHeight', { configurable: true, get: () => mockScrollHeight });
+
+        // Typing multiline content expands the textarea to fit.
+        mockScrollHeight = 88;
+        await typeInto(field, 'Point 1: approve the logo\nPoint 2: ask for delivery date\nPoint 3: confirm invoice');
+        assert.equal(field.style.height, '88px');
+        assert.equal(field.style.overflowY, 'hidden');
+
+        // Very long draft caps at 144px and enables vertical scrolling.
+        mockScrollHeight = 260;
+        await typeInto(field, 'Long draft paragraph\n'.repeat(15));
+        assert.equal(field.style.height, '144px');
+        assert.equal(field.style.overflowY, 'auto');
+
+        // Shortening or clearing shrinks cleanly back down.
+        mockScrollHeight = 52;
+        await typeInto(field, 'Line 1\nLine 2');
+        assert.equal(field.style.height, '52px');
+        assert.equal(field.style.overflowY, 'hidden');
+
+        // Shift+Enter does not prevent newline insertion or trigger generate.
+        const shiftEnter = await pressKey(field, 'Enter', { shiftKey: true });
+        assert.equal(shiftEnter.defaultPrevented, false, 'Shift+Enter allows newline');
+        assert.equal(chats.length, askedBefore, 'Shift+Enter does not submit');
+
+        // IME composing Enter does not trigger generate.
+        const imeEnter = await pressKey(field, 'Enter', { isComposing: true });
+        assert.equal(imeEnter.defaultPrevented, false, 'IME Enter is ignored');
+        assert.equal(chats.length, askedBefore);
+
+        // Plain Enter submits and sends the full multiline instruction to the AI.
+        answer = 'Hi Ana,\n\nSounds good.';
+        const plainEnter = await pressKey(field, 'Enter');
+        assert.equal(plainEnter.defaultPrevented, true, 'plain Enter submits');
+        assert.equal(chats.length, askedBefore + 1);
+        assert.equal(chats.at(-1).at(-1).content, 'Instruction for the reply: Line 1\nLine 2');
+
+        // Clearing back to empty shrinks to minHeight.
+        mockScrollHeight = 24;
+        await typeInto(field, '');
+        assert.equal(field.style.height, '30px');
+        assert.equal(field.style.overflowY, 'hidden');
+
+        // Closing and reopening starts fresh at a single row.
+        await pressKey(field, 'Escape');
+        assert.equal(instructionField(), null);
+        await openAiMenu();
+        await press(button('compose.toolbar.aiReply'));
+        const reopened = instructionField();
+        assert.ok(reopened);
+        assert.equal(reopened.value, '');
+        assert.equal(reopened.rows, 1);
+      } finally {
+        await unmount();
       }
     });
 
