@@ -27,7 +27,6 @@ import { extractReplyDraftText, matchQuickReplyDraftMode } from '../utils/quickR
 import { AI_MESSAGE_MAX_CHARS } from '../aiActions.js';
 import { AiReplyIcon, ChevronIcon } from './MessageActions.jsx';
 import {
-  UNDO_SEND_SECONDS,
   undoWindowMs,
   trackHeldSend,
   reopenCompose,
@@ -369,6 +368,7 @@ export default function InlineQuickReply({
 
   useEffect(() => {
     const runIfAllowed = (checkTiming) => {
+      if (!useStore.getState().autosaveDrafts) return;
       const state = autosaveStateRef.current;
       const session = sessionRef.current;
       if (!state || !session || state.aiBusy) return;
@@ -829,11 +829,12 @@ export default function InlineQuickReply({
         references: capturedMeta.references || undefined,
       };
 
+      const { undoSendSeconds } = useStore.getState();
       const sendResult = await api.post(
         '/mail/send',
         {
           ...payload,
-          undoSeconds: UNDO_SEND_SECONDS,
+          undoSeconds: undoSendSeconds,
           ...(hasDraft ? { draft: { uid: savedDraft.uid, folder: savedDraft.folder, accountId: savedDraft.accountId } } : {}),
         },
         { 'X-Idempotency-Key': idempotencyKeyRef.current },
@@ -920,7 +921,7 @@ export default function InlineQuickReply({
           restored: true,
         };
         const pendingId = sendResult.pendingId;
-        const undoMs = undoWindowMs(sendResult.remainingMs);
+        const undoMs = undoWindowMs(sendResult.remainingMs, undoSendSeconds);
         const { addNotification: notify, removeNotification } = useStore.getState();
         const undo = trackHeldSend(
           { pendingId, undoMs, subject: shownSubject },

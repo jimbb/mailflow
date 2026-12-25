@@ -5,13 +5,17 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const archiver = require('archiver');
 import { query } from '../services/db.js';
+import { inboxUnreadTotal, stillNewMessages } from '../services/notificationReconcile.js';
 import { requireAuth } from '../middleware/auth.js';
 import { imapManager } from '../index.js';
 import { extractImapError } from '../services/imapError.js';
 import { isConnectionRefusal } from '../services/imapManager.js';
 import { CARRIED_COLUMNS, rememberDroppedRows } from '../services/movedRowCarry.js';
 import { stripEmailHead, blockRemoteImages, rewriteEbayImageserUrls, rewriteAnchorHrefs, splitDarkScheme, proxyRemoteImages, remoteImageRefs } from '../services/emailSanitizer.js';
-import { imageProxyPath, proxyWidth, fetchProxiedImage, createUserLimiter } from '../services/imageProxy.js';
+import {
+  imageProxyPath, proxyWidth, fetchProxiedImage, createUserLimiter, createBackgroundLimiter,
+  IMAGE_PROXY_SLOW_HEADERS_TIMEOUT_MS, IMAGE_PROXY_SLOW_TIMEOUT_MS,
+} from '../services/imageProxy.js';
 import { imageCache, imageCacheKey } from '../services/imageCache.js';
 import { shrinkImage } from '../services/imageShrink.js';
 import { fitInlineImages } from '../services/inlineImageFit.js';
@@ -29,6 +33,7 @@ import { safeFilename, attachmentDisposition, truncateFilename } from '../utils/
 import { tokenize, extractFlagFeatures } from '../services/spamTokenizer.js';
 import { updateIncrementalForUser } from '../services/spamModelStore.js';
 import { findOwnedAccount, findOwnedMessage, findOwnedMessages, SIBLING_COUNT } from '../services/ownership.js';
+import { capSubject } from '../services/headerField.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -195,7 +200,7 @@ router.get('/messages', async (req, res) => {
   const VALID_CATEGORIES = new Set(['primary', 'newsletter', 'promotion', 'automated', 'social']);
   const safeCategory = VALID_CATEGORIES.has(category) ? category : undefined;
 
-  const { messages, total, threaded: isThreaded, resolvedAccountId } = await listMessages({
+  const { messages, total, threaded: isThreaded, resolvedAccountId, roleFolders } = await listMessages({
     userId: req.session.userId,
     accountId,
     folder,
@@ -224,7 +229,7 @@ router.get('/messages', async (req, res) => {
     if (ghosts > 0) recordSyncSignal('ghost_rows_served', { accountId: resolvedAccountId, magnitude: ghosts });
   }
 
-  res.json({ messages, total, ...(isThreaded ? { threaded: true } : {}) });
+  res.json({ messages, total, ...(isThreaded ? { threaded: true } : {}), ...(roleFolders ? { roleFolders } : {}) });
 });
 
 router.get('/messages/:id', async (req, res) => {
@@ -772,7 +777,7 @@ router.get('/messages/:id/headers', async (req, res) => {
     const storedSubjectMissing = !message.subject || message.subject === '(no subject)';
     if (storedSubjectMissing && headers?.trim()) {
       const parsed = parseRawHeaders(headers);
-      const imapSubject = decodeMimeWords(parsed.subject || '').trim();
+      const imapSubject = capSubject(decodeMimeWords(parsed.subject || '').trim());
       if (imapSubject && imapSubject !== '(no subject)') {
         resolvedSubject = imapSubject;
         await query('UPDATE messages SET subject = $1 WHERE id = $2', [imapSubject, id]);
@@ -965,7 +970,13 @@ router.get('/messages/:id/attachments/:part', async (req, res) => {
 // The image itself comes from the image cache (services/imageCache.js) when it is there. It never
 // changes for a given message, reference and width, so the browser may keep it a month without
 // asking, and asking with its ETag is answered at once.
+//
+// A sender too slow to answer in time gets a 504 that neither the browser nor the failure memory
+// keeps, and the image is fetched again in the background with longer limits, into the cache: the
+// next open shows it, and an open while that fetch runs waits for it. Should that fetch fail too,
+// the failure is remembered like any other.
 const imageProxyLimiter = createUserLimiter();
+const imageProxyBackground = createBackgroundLimiter();
 const imageRefsCache = new Map();
 const IMAGE_REFS_TTL_MS = 5 * 60_000;
 const IMAGE_REFS_MAX = 200;
@@ -1021,6 +1032,16 @@ router.get('/messages/:id/image', async (req, res) => {
     return res.send(bytes);
   } catch (err) {
     const status = err?.status || 502;
+    // Only a timeout of the quick fetch earns a second try. One of the background fetch (this
+    // request having joined it) is final.
+    if (status === 504 && !err.background) {
+      imageProxyBackground(userId, () => imageCache.load(key, () => fetchProxiedImage(url, {
+        headersTimeoutMs: IMAGE_PROXY_SLOW_HEADERS_TIMEOUT_MS, timeoutMs: IMAGE_PROXY_SLOW_TIMEOUT_MS,
+      }).then((image) => shrinkImage(image, { width })).catch((slowErr) => {
+        throw Object.assign(slowErr instanceof Error ? slowErr : new Error('image failed'), { background: true });
+      })))?.catch((slowErr) => imageCache.fail(key, slowErr?.status || 502));
+      return res.status(504).set('Cache-Control', 'no-store').end();
+    }
     imageCache.fail(key, status);
     return res.status(status).set('Cache-Control', IMAGE_FAILURE_CACHE_CONTROL).end();
   }
@@ -2067,6 +2088,21 @@ router.post('/messages/:id/copy', async (req, res) => {
 });
 
 // Bulk archive — moves messages to the archive folder for each account
+// For the service worker: which messages a notification announced are still new, and the badge's
+// count, so it can close or rewrite a notification whose mail was dealt with (#865).
+router.post('/messages/still-new', async (req, res) => {
+  try {
+    const [messages, unreadCount] = await Promise.all([
+      stillNewMessages(req.session.userId, req.body?.messages),
+      inboxUnreadTotal(req.session.userId),
+    ]);
+    res.json({ messages, unreadCount });
+  } catch (err) {
+    console.error('still-new lookup failed:', err.message);
+    res.status(500).json({ error: 'Could not check the notified messages' });
+  }
+});
+
 router.post('/messages/bulk-archive', async (req, res) => {
   const { ids } = req.body;
   if (!Array.isArray(ids) || ids.length === 0) {
@@ -2317,15 +2353,19 @@ export async function gatherSnoozeConversation(msg) {
   return [self, ...rest];
 }
 
-// When a snooze ends: a valid date in the future, within 30 days.
-export function parseSnoozeUntil(until) {
+// The furthest ahead a snooze may end: a year, as for Send later. It was 30 days, which turned
+// away snoozes for a renewal or an event months out (#852). The cap only catches a mistyped year.
+export const SNOOZE_MAX_DAYS = 366;
+
+// When a snooze ends: a valid date in the future, within SNOOZE_MAX_DAYS.
+export function parseSnoozeUntil(until, now = new Date()) {
   if (!until) return { error: 'until is required' };
   const date = new Date(until);
   if (isNaN(date.getTime())) return { error: 'until must be a valid ISO date' };
-  if (date <= new Date()) return { error: 'until must be in the future' };
-  const maxDate = new Date();
-  maxDate.setDate(maxDate.getDate() + 30);
-  if (date > maxDate) return { error: 'until must be within 30 days' };
+  if (date <= now) return { error: 'until must be in the future' };
+  if (date.getTime() > now.getTime() + SNOOZE_MAX_DAYS * 86_400_000) {
+    return { error: `until must be within ${SNOOZE_MAX_DAYS} days` };
+  }
   return { date };
 }
 
@@ -2957,9 +2997,10 @@ router.post('/messages/:id/unsubscribe', async (req, res) => {
     }
   }
 
-  // Return parsed options for the frontend to handle.
-  // Mark unsubscribed_at optimistically — the user has been given the mechanism to complete it.
-  await query('UPDATE messages SET unsubscribed_at = NOW() WHERE id = $1', [id]);
+  // Nothing was sent by the server. The frontend opens the URL or mailto and the user
+  // completes the unsubscribe there, so unsubscribed_at stays unset: it is only set once a
+  // one-click POST succeeded.
+  if (!httpsUrl && !mailtoUrl) return res.status(400).json({ error: 'No usable unsubscribe option' });
   res.json({
     ok: true,
     type: httpsUrl ? 'url' : 'mailto',

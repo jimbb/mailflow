@@ -32,11 +32,13 @@ vi.mock('./connectionPolicy.js', () => ({ getConnectionPolicy: vi.fn() }));
 vi.mock('./spamPipeline.js', () => ({ classifyAndTagMessage: vi.fn() }));
 vi.mock('./mailAccess.js', () => ({ getAccountAddresses: vi.fn(async () => []) }));
 
-import { acquirePooledClient, releasePooledClient, evictPool, registerPoolSecondaryGate, POOL_SIZE, ACQUIRE_TIMEOUT_MS, POOL_REFRESH_TIMEOUT_MS } from './imapManager.js';
+import { acquirePooledClient, releasePooledClient, evictPool, registerPoolSecondaryGate, withFreshClient, isPooledClientDead, hasIdlePooledClient, pooledClientTokenExpired, loginTokenExpiry, POOL_TOKEN_MARGIN_MS, POOL_SIZE, ACQUIRE_TIMEOUT_MS, POOL_REFRESH_TIMEOUT_MS } from './imapManager.js';
+import { refreshMicrosoftToken } from '../routes/oauth.js';
 import { ImapFlow } from 'imapflow';
 import { query } from './db.js';
 import { resolveForConnection } from './hostValidation.js';
 import { getConnectionPolicy } from './connectionPolicy.js';
+import { providerProfile } from './providers.js';
 
 const ACCOUNT = {
   id: 'acct-474',
@@ -322,5 +324,196 @@ describe('background acquisitions leave the last idle session to the user', () =
     const [prewarmed] = await warm(1);
     await expect(acquirePooledClient(ACCOUNT)).resolves.toBe(prewarmed);
     expect(ImapFlow).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #832: a pooled session that died without its 'close' reaching the pool was handed to
+// reconcile every hour for three days. Reconcile catches each folder's error itself, so
+// withFreshClient never saw a throw to evict it on, and the account took in no mail until a
+// restart. The pool now checks a session's own state when handing it out and taking it back.
+describe('a dead pooled session is never handed out again (#832)', () => {
+  // How imapflow marks a session it can no longer use, without emitting 'close' here.
+  const die = (client) => { client.usable = false; client.socket = { destroyed: true }; return client; };
+
+  it('isPooledClientDead reads only explicit signals, so a client without them is live', () => {
+    expect(isPooledClientDead({})).toBe(false);
+    expect(isPooledClientDead({ usable: true, socket: { destroyed: false } })).toBe(false);
+    expect(isPooledClientDead({ usable: false })).toBe(true);
+    expect(isPooledClientDead({ isClosed: true })).toBe(true);
+    expect(isPooledClientDead({ socket: { destroyed: true } })).toBe(true);
+    expect(isPooledClientDead({ states: { LOGOUT: 4 }, state: 4 })).toBe(true);
+    expect(isPooledClientDead(null)).toBe(true);
+  });
+
+  it('an idle session that died is closed and replaced, not handed out', async () => {
+    const first = await acquirePooledClient(ACCOUNT);
+    releasePooledClient(ACCOUNT, first);
+    die(first);
+
+    const next = await acquirePooledClient(ACCOUNT);
+
+    expect(next).not.toBe(first);
+    expect(first.close).toHaveBeenCalled();
+    expect(ImapFlow).toHaveBeenCalledTimes(2);
+    releasePooledClient(ACCOUNT, next);
+  });
+
+  it('work that swallows every error still leaves a dead session out of the pool', async () => {
+    let used;
+    await withFreshClient(ACCOUNT, async (client) => {
+      used = client;
+      die(client);
+      for (const folder of ['INBOX', 'Archive', 'Junk']) {
+        try { throw new Error(`Connection not available: ${folder}`); } catch { /* per-folder skip */ }
+      }
+    });
+    expect(used.close).toHaveBeenCalled();
+
+    let second;
+    await withFreshClient(ACCOUNT, async (client) => { second = client; });
+    expect(second).not.toBe(used);
+    expect(ImapFlow).toHaveBeenCalledTimes(2);
+  });
+
+  it('a live session goes back to the pool and is reused', async () => {
+    let first;
+    let second;
+    await withFreshClient(ACCOUNT, async (client) => { first = client; });
+    await withFreshClient(ACCOUNT, async (client) => { second = client; });
+    expect(second).toBe(first);
+    expect(first.close).not.toHaveBeenCalled();
+    expect(ImapFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it('a session released dead frees its slot: the next caller gets a new one, not the dead one', async () => {
+    const held = [];
+    for (let i = 0; i < POOL_SIZE; i++) held.push(await acquirePooledClient(ACCOUNT));
+    die(held[0]);
+    releasePooledClient(ACCOUNT, held[0]);
+
+    const next = await acquirePooledClient(ACCOUNT);
+
+    expect(next).not.toBe(held[0]);
+    expect(held[0].close).toHaveBeenCalled();
+    expect(ImapFlow).toHaveBeenCalledTimes(POOL_SIZE + 1);
+    for (const c of [next, ...held.slice(1)]) releasePooledClient(ACCOUNT, c);
+  });
+});
+
+// Exchange Online ends a session when the token it logged in with expires, so a pooled session on
+// a Microsoft account must not outlive it: once an hour the folder-status pass was handed one the
+// server had just ended, and failed with "Connection not available".
+describe('a pooled Microsoft session is retired before its login token expires', () => {
+  const MS = { ...ACCOUNT, id: 'acct-ms', oauth_provider: 'microsoft', oauth_access_token: 'enc' };
+  const GMAIL = { ...ACCOUNT, id: 'acct-gm', oauth_provider: 'google', oauth_access_token: 'enc' };
+  const inMinutes = (m) => new Date(Date.now() + m * 60_000).toISOString();
+  afterEach(() => { evictPool(MS.id); evictPool(GMAIL.id); });
+
+  it('only a Microsoft login with a known expiry, outside the margin, is stamped', () => {
+    const at = '2026-12-16T12:00:00Z';
+    const before = Date.parse(at) - 30 * 60_000;
+    expect(loginTokenExpiry({ oauth_provider: 'microsoft', oauth_token_expiry: at }, before)).toBe(Date.parse(at));
+    expect(loginTokenExpiry({ oauth_provider: 'google', oauth_token_expiry: at }, before)).toBeNull();
+    expect(loginTokenExpiry({ oauth_provider: 'microsoft', oauth_token_expiry: null }, before)).toBeNull();
+    expect(loginTokenExpiry({ oauth_provider: 'microsoft', oauth_token_expiry: 'not a date' }, before)).toBeNull();
+    expect(loginTokenExpiry({}, before)).toBeNull();
+    // A token in its last minute (its refresh failed) is not stamped, or every request would log in.
+    expect(loginTokenExpiry({ oauth_provider: 'microsoft', oauth_token_expiry: at }, Date.parse(at) - 30_000)).toBeNull();
+  });
+
+  it('counts a session as expired from a minute before its token expires', () => {
+    const expiry = 1_000_000_000;
+    const client = { mfLoginTokenExpiry: expiry };
+    expect(pooledClientTokenExpired(client, expiry - POOL_TOKEN_MARGIN_MS - 1)).toBe(false);
+    expect(pooledClientTokenExpired(client, expiry - POOL_TOKEN_MARGIN_MS)).toBe(true);
+    expect(pooledClientTokenExpired({}, expiry)).toBe(false);
+    // Not dead: it still works, and reconcile must not give up its folders over it.
+    expect(isPooledClientDead({ mfLoginTokenExpiry: Date.now() - 1 })).toBe(false);
+  });
+
+  it('reuses the session while its token lasts, then logs in again with the refreshed one', async () => {
+    const account = { ...MS, oauth_token_expiry: inMinutes(60) };
+    const first = await acquirePooledClient(account);
+    expect(first.mfLoginTokenExpiry).toBe(Date.parse(account.oauth_token_expiry));
+    releasePooledClient(account, first);
+
+    vi.advanceTimersByTime(50 * 60_000);
+    const same = await acquirePooledClient(account);
+    expect(same).toBe(first);
+    releasePooledClient(account, same);
+    expect(ImapFlow).toHaveBeenCalledTimes(1);
+
+    // Four minutes left: the refresh window (5 min) has opened, and the session is a minute
+    // from being retired. Past that minute it is closed and replaced with a fresh login.
+    const refreshed = inMinutes(65);
+    refreshMicrosoftToken.mockResolvedValue({ oauth_access_token: 'enc2', oauth_token_expiry: refreshed });
+    vi.advanceTimersByTime(9 * 60_000 + 30_000);
+    const next = await acquirePooledClient(account);
+    expect(next).not.toBe(first);
+    expect(first.close).toHaveBeenCalled();
+    expect(next.mfLoginTokenExpiry).toBe(Date.parse(refreshed));
+    expect(ImapFlow).toHaveBeenCalledTimes(2);
+    releasePooledClient(account, next);
+  });
+
+  it('a session in use when its token runs out goes back to the pool and is retired by the next acquisition', async () => {
+    const account = { ...MS, oauth_token_expiry: inMinutes(10) };
+    const client = await acquirePooledClient(account);
+    vi.advanceTimersByTime(9 * 60_000 + 30_000);
+    releasePooledClient(account, client);
+    expect(client.close).not.toHaveBeenCalled();
+    refreshMicrosoftToken.mockResolvedValue({ oauth_access_token: 'enc2', oauth_token_expiry: inMinutes(60) });
+    const next = await acquirePooledClient(account);
+    expect(next).not.toBe(client);
+    expect(client.close).toHaveBeenCalled();
+    releasePooledClient(account, next);
+  });
+
+  it('a queued request takes a session whose token is running out rather than wait for one', async () => {
+    const account = { ...MS, oauth_token_expiry: inMinutes(10) };
+    const poolCap = providerProfile(account).poolSize ?? POOL_SIZE;
+    const held = [];
+    for (let i = 0; i < poolCap; i++) held.push(await acquirePooledClient(account));
+    vi.advanceTimersByTime(9 * 60_000 + 30_000);
+    const queued = acquirePooledClient(account);
+    await vi.advanceTimersByTimeAsync(0);
+    releasePooledClient(account, held[0]);
+    await expect(queued).resolves.toBe(held[0]);
+    expect(held[0].close).not.toHaveBeenCalled();
+    expect(ImapFlow).toHaveBeenCalledTimes(poolCap);
+    for (const c of held) releasePooledClient(account, c);
+  });
+
+  it('keeps a session whose token is running out while the provider refuses new logins', async () => {
+    const account = { ...MS, oauth_token_expiry: inMinutes(10) };
+    const first = await acquirePooledClient(account);
+    releasePooledClient(account, first);
+    vi.advanceTimersByTime(9 * 60_000 + 30_000);
+    registerPoolSecondaryGate({ isBlocked: () => ({ until: Date.now() + 60_000 }) });
+    try {
+      await expect(acquirePooledClient(account)).resolves.toBe(first);
+      expect(first.close).not.toHaveBeenCalled();
+    } finally {
+      registerPoolSecondaryGate({ isBlocked: () => null });
+    }
+    releasePooledClient(account, first);
+  });
+
+  it('an expired session does not count as idle for the cooldown check', async () => {
+    const pools = new Map([['acct', { clients: [{ usable: true, mfLoginTokenExpiry: Date.now() + 30_000 }], inUse: new Set() }]]);
+    expect(hasIdlePooledClient(pools, 'acct')).toBe(false);
+    pools.get('acct').clients.push({ usable: true });
+    expect(hasIdlePooledClient(pools, 'acct')).toBe(true);
+  });
+
+  it('leaves a Gmail session alone however old its token', async () => {
+    const account = { ...GMAIL, oauth_token_expiry: inMinutes(60) };
+    const first = await acquirePooledClient(account);
+    expect(first.mfLoginTokenExpiry).toBeUndefined();
+    releasePooledClient(account, first);
+    vi.advanceTimersByTime(120 * 60_000);
+    const again = await acquirePooledClient(account);
+    expect(again).toBe(first);
+    releasePooledClient(account, again);
   });
 });

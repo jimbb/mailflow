@@ -1,7 +1,7 @@
 # What this fork adds
 
 This is a fork of [maathimself/mailflow](https://github.com/maathimself/mailflow). The branch
-`body-cache-v4.5.1` is upstream **v4.5.1** plus the changes below, and is the branch this fork
+`body-cache-v4.7.0` is upstream **v4.7.0** plus the changes below, and is the branch this fork
 runs. `main` is not used.
 
 Each entry names the fork pull request (`#n`, in this repo) and, where one was opened, the
@@ -9,6 +9,7 @@ upstream pull request (`upstream #n`). Entries marked "in upstream vX" landed up
 that release, so an upgrade to it drops the fork's copy; every other entry has to be carried over.
 
 Keep this file current: a pull request that adds a feature to this fork adds its entry here.
+See [the upgrade runbook](FORK-UPGRADE.md) for the v4.7.0 preservation matrix and release checks.
 
 ## Compose and AI
 
@@ -77,7 +78,7 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   twice, after an Undo or under the Unread filter, no longer leaves a ghost row at the top of
   every mailbox.
 - **New mail stays on top of the Unread list while you read** (#10).
-- **Unread badge holds after a failed count check**. Mail you read no longer comes back on the
+- **Unread badge holds after a failed count check** (in upstream v4.7.0). Mail you read no longer comes back on the
   unread badge when the server refuses the count check that should confirm it; the badge keeps
   the change and asks again every 15 s for up to 3 minutes.
 - **Attachments and view state in iOS home-screen PWA** (#23, fork only). In an iOS standalone
@@ -101,7 +102,8 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   Web Push alerts now include a 140-character body snippet below the subject (waiting up to 4 s
   for the newest arrival's body prefetch on envelope-only providers without stalling sync or
   dropping alerts) and use per-message notification tags (`mailflow-msg-<id>`) so consecutive
-  emails stack instead of overwriting earlier cards. Code: `backend/src/services/inboxRules.js`,
+  emails stack instead of overwriting earlier cards. Upstream v4.7.0's per-account mute, push
+  size limits and clearing of handled cards also apply. Code: `backend/src/services/inboxRules.js`,
   `backend/src/services/imapManager.js`, `frontend/public/sw.js`.
 
 ## Search
@@ -130,13 +132,15 @@ Keep this file current: a pull request that adds a feature to this fork adds its
   bodies are still fetched when opened.
 - **Gmail without COMPRESS** (fork only). A throttled Gmail account answers every command slowly
   for hours; without COMPRESS its login fits the 30 s connect deadline and it keeps syncing.
-- **Outlook / Hotmail session cap** (#1 and #2, upstream #796). Outlook.com refuses logins past
-  its per-mailbox session limit with "User is authenticated but not connected." MailFlow now
-  reads that as a refusal and backs off, holds at most 3 sessions per Microsoft mailbox, and
-  opens a message over the IDLE session when no other session may serve it. `IMAP_RESOLVE_VIA`
-  (see `.env.example`) can route `outlook.office365.com` to a chosen Microsoft region.
-- **Gmail session cap** (#3, upstream #805, in upstream v4.5.1). At most 6 sessions per Gmail mailbox, under
-  Gmail's limit of 15 shared by every client of the account.
+- **Outlook / Hotmail connections** (#1 and #2, parts proposed in upstream #796). The fork caps
+  each Microsoft mailbox at three sessions, reads bare "User is authenticated but not connected."
+  as a refusal and backs off, and can read an opened message over IDLE when the pool is busy or
+  new logins are refused. The same response can come from a front end that cannot serve the
+  mailbox or from IMAP being disabled. `IMAP_RESOLVE_VIA` can select a front end while TLS still
+  checks the account hostname. The current upstream PR dropped its original session-cap proposal.
+- **Gmail session cap** (#3, partially in upstream #805). Upstream v4.5.1 shrank the pool and
+  reused sessions for probes. This fork also caps the whole mailbox at six sessions across IDLE,
+  pooled and fresh background connections.
 - **Faster threaded inbox**. Index-ordered queries for the default date-sorted threaded list,
   PostgreSQL JIT off on the app's connection pool (complex queries spent seconds compiling), no
   full recount on large mailboxes when more pages exist, and the composer's code loaded when the

@@ -1,6 +1,7 @@
 import { query } from './db.js';
 import { resolveAccountScope } from './unifiedInbox.js';
 import { draftMessageSql, sentInboxRoleCtes } from '../utils/mailUtils.js';
+import { folderRoleOf, resolveRoleFolders } from './folderRoleViews.js';
 
 // Where snoozed mail waits (routes/mail.js snoozes into it, imapManager wakes it from it). On a
 // server with an INBOX. namespace prefix the folder is INBOX.Snoozed: the snooze route stores the
@@ -116,7 +117,7 @@ const FAST_THREAD_MAX_REACH = 1000;
 
 export async function listMessages({ userId, accountId, folder = 'INBOX', limit = 50, offset = 0, unreadOnly, threaded, includeSent, category, sort, dir, starredFirst }) {
   const accountsResult = await query(
-    'SELECT id, include_in_unified_inbox FROM email_accounts WHERE user_id = $1 AND enabled = true',
+    'SELECT id, include_in_unified_inbox, folder_mappings FROM email_accounts WHERE user_id = $1 AND enabled = true',
     [userId]
   );
   // The Snoozed view (#269): snoozed mail with when it comes back, soonest first, one row per
@@ -130,13 +131,24 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
     : scope.accountIds;
   if (!scopedAccountIds.length) return { messages: [], total: 0 };
 
+  // A folder role across All Inboxes' accounts (#856): each account's own Sent, Drafts or
+  // Archive. The folders are returned with the list, so the page can refresh them and match
+  // live updates to the view.
+  const role = resolvedAccountId === null ? folderRoleOf(folder) : null;
+  let roleFolders = null;
+  if (role) {
+    const inScope = new Set(scopedAccountIds);
+    roleFolders = await resolveRoleFolders(accountsResult.rows.filter(a => inScope.has(a.id)), role);
+    if (!roleFolders.length) return { messages: [], total: 0, roleFolders };
+  }
+
   let whereConditions = ['m.is_deleted = false'];
   const values = [];
   let p = 1;
 
   const isSpecificAccount = resolvedAccountId !== null;
   const isThreaded = !isSnoozedView && (threaded === 'true' || threaded === true);
-  const withSent = isThreaded && (includeSent === 'true' || includeSent === true) && (!isSpecificAccount || folder === 'INBOX');
+  const withSent = isThreaded && (includeSent === 'true' || includeSent === true) && folder === 'INBOX';
   const roleCtes = withSent ? sentFolderHelperCtes(isSpecificAccount ? 'ea.id = $1' : 'ea.id = ANY($1)') : null;
   const withRolePrefix = roleCtes ? `WITH ${roleCtes}\n` : '';
   const draftSql = withSent ? draftFromFoldersSql : draftMessageSql;
@@ -149,6 +161,11 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
     whereConditions.push(withSent
       ? `(m.folder = ${folderParam} OR ${sentEligibleSql('m')})`
       : `m.folder = ${folderParam}`);
+  } else if (roleFolders) {
+    const accountsParam = `$${p++}`;
+    const foldersParam = `$${p++}`;
+    whereConditions.push(`(m.account_id, m.folder) IN (SELECT * FROM unnest(${accountsParam}::uuid[], ${foldersParam}::text[]))`);
+    values.push(roleFolders.map(f => f.accountId), roleFolders.map(f => f.path));
   } else {
     const accountsParam = `$${p++}`;
     whereConditions.push(`m.account_id = ANY(${accountsParam})`);
@@ -241,6 +258,15 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
       if (r.rows.length) {
         total = isUnreadOnly ? (r.rows[0].unread_count ?? 0) : (r.rows[0].total_count ?? 0);
       }
+    } else if (roleFolders) {
+      const r = await query(
+        `SELECT COALESCE(SUM(${isUnreadOnly ? 'f.unread_count' : 'f.total_count'}), 0)::int AS n
+           FROM folders f
+           JOIN unnest($1::uuid[], $2::text[]) AS rf(account_id, path)
+             ON f.account_id = rf.account_id AND f.path = rf.path`,
+        [roleFolders.map(f => f.accountId), roleFolders.map(f => f.path)]
+      );
+      total = r.rows[0]?.n ?? 0;
     } else {
       const unifiedPath = isSnoozedView ? SNOOZED_FOLDER : 'INBOX';
       // Snoozed mail outside the folder named Snoozed is counted by row, as it is listed: the count
@@ -400,6 +426,7 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
       && order.dir === 'desc'
       && !order.starredFirst
       && !safeCategory
+      && !roleFolders
       && (safeOffset + safeLimit) <= FAST_THREAD_MAX_REACH;
 
     let rawRows;
@@ -645,6 +672,7 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
       total: threadedTotal,
       threaded: true,
       resolvedAccountId,
+      ...(roleFolders ? { roleFolders } : {}),
     };
   }
 
@@ -686,5 +714,6 @@ export async function listMessages({ userId, accountId, folder = 'INBOX', limit 
     messages: result.rows,
     total,
     resolvedAccountId,
+    ...(roleFolders ? { roleFolders } : {}),
   };
 }

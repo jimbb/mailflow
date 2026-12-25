@@ -26,6 +26,9 @@
 // connectStaggerMs:     base gap between successive account connects at startup, to keep the
 //                       initial burst under a provider's per-IP connection rate limit.
 //                       Omitted → 200ms default. See connectStaggerFor(). (#218)
+// freshStatusLogin:     run the folder-status pass on its own fresh login each cycle instead of
+//                       over the shared body pool (#787). Only for a provider whose pooled
+//                       sessions can share a frozen mailbox view.
 export const PROVIDERS = {
   google: {
     // Gmail folders are label memberships; matching Message-IDs are not proof of a move.
@@ -111,16 +114,8 @@ export const PROVIDERS = {
     speculativeFetch: true,
     skipFolderPatterns: [],
     skipFolderNames: [],
-    // Outlook.com and Exchange Online limit concurrent IMAP sessions per mailbox, about 15
-    // shared by every client the user runs, and count a dead session until it times out.
-    // Past the limit a login succeeds and the next command answers "User is authenticated
-    // but not connected.", while sessions already open keep working. On 2026-11-16 a
-    // hotmail.com account had every second session refused while MailFlow held only its
-    // IDLE one, so no message could be opened. MailFlow used to open its IDLE session, a
-    // pool of four and a fresh login per background job. So: three sessions at most (IDLE,
-    // one pooled, one for background jobs), the Yahoo recipe for the rest (no pre-warm;
-    // folder status and the staleness probe reuse the pooled session), and an opened
-    // message is read over the IDLE session when no other one is free (fetchMessageBody).
+    // Fork: keep Microsoft mailbox concurrency low (IDLE, one pooled, one fresh). An opened
+    // message may share IDLE when the pool is busy, while background work takes the fresh slot.
     maxSessions: 3,
     poolSize: 1,
     poolPrewarm: false,
@@ -155,6 +150,7 @@ export const PROVIDERS = {
     snippetIndex: false,
     speculativeFetch: false,
     preferFreshBodyFetch: true,
+    freshStatusLogin: true,         // same frozen-view reason: folder counts are not read over the pool
     freshInboxSync: false,          // IDLE push + backstop poll on the persistent connection replaces fresh-login-per-tick
     autoBackfillExistingOnConnect: false,
     // INERT — see the maxSyncIntervalMs note above. This was added to make the tick a light

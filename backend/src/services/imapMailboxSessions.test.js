@@ -228,6 +228,29 @@ describe('which session serves an opened message', () => {
     expect(ImapFlow).not.toHaveBeenCalled();
   });
 
+  it('releases an IDLE lock granted after the click expires without fetching', async () => {
+    vi.useFakeTimers();
+    try {
+      const account = withIdleSession(outlook());
+      mgr._secondaryCooldown.set(account.id, { until: Date.now() + 30000, failures: 1 });
+      let grant;
+      const release = vi.fn();
+      idle.getMailboxLock.mockImplementationOnce((_path, options) => new Promise(resolve => {
+        expect(options.acquireTimeout).toBeLessThan(15000);
+        grant = () => resolve({ release });
+      }));
+      const click = expect(mgr.fetchMessageBody(account, 42, 'Archive')).rejects.toMatchObject({ providerRefusing: true });
+      await vi.advanceTimersByTimeAsync(15000);
+      await click;
+      grant();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(idle.fetch).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('selects INBOX again after reading another folder over the IDLE session', async () => {
     const account = withIdleSession(outlook());
     const exists = [];

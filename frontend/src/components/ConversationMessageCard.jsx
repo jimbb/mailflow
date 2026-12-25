@@ -6,7 +6,7 @@ import { useStore } from '../store/index.js';
 import { fetchMessageBodyWithRetry } from '../utils/messageBody.js';
 import { applyMarkRead, scheduleMarkRead, cancelScheduledMarkRead, cancelScheduledMarkReadFor, shownReadInStore } from '../utils/markRead.js';
 import { clearReadGuard } from '../utils/pendingReads.js';
-import { markMessageUnread } from '../utils/messageHotkeys.js';
+import { markMessageUnread, topOpenMessageWindow } from '../utils/messageHotkeys.js';
 import { downloadEml } from '../utils/downloadEml.js';
 import { buildPrintDocument, openPrintWindow, printInWindow } from '../utils/printMessage.js';
 import { openReplyFromMessage, openForwardFromMessage } from '../utils/composeFromMessage.js';
@@ -22,6 +22,7 @@ import { bodyCache } from '../utils/bodyCache.js';
 import { useMobile } from '../hooks/useMobile.js';
 import MessageHeaderModal from './MessageHeaderModal.jsx';
 import TodoistTaskModal from './TodoistTaskModal.jsx';
+import { openUnsubscribeTarget, unsubscribeOutcome } from '../utils/unsubscribeOutcome.js';
 import {
   ActionBtn, MessageTools, ReplySplitButton, RemoteImagesNotice, UnsubscribeNotice,
   AiReplyIcon, ForwardIcon, TodoistIcon, ReadStateIcon, HeadersIcon, DownloadIcon, PrintIcon, DarkToggleIcon, StarIcon,
@@ -257,14 +258,21 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
     unsubscribingRef.current = true;
     setUnsubscribeStatus('loading');
     try {
-      const result = await api.unsubscribeMessage(message.id);
-      if (!['one-click', 'url', 'mailto'].includes(result.type)) {
+      const outcome = unsubscribeOutcome(await api.unsubscribeMessage(message.id));
+      if (outcome.kind === 'error') {
         if (mountedRef.current) setUnsubscribeStatus('error');
         unsubscribingRef.current = false;
         return;
       }
-      const url = result.type === 'url' ? result.url : result.type === 'mailto' ? result.mailto : null;
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      // A URL or mailto is finished by the user, in the page or mail app that opens, so it is not
+      // reported as done, and the button stays for another try (#841).
+      if (outcome.kind === 'open') {
+        openUnsubscribeTarget(outcome.target);
+        if (mountedRef.current) setUnsubscribeStatus(null);
+        unsubscribingRef.current = false;
+        addNotification({ title: t(outcome.noticeKey) });
+        return;
+      }
       if (mountedRef.current) setUnsubscribeStatus('done');
       addNotification({
         title: t('message.unsubscribe.done'),
@@ -286,21 +294,29 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
     }
   };
 
+  const openReply = (replyAll) => openReplyFromMessage(message, { accounts, folders: useStore.getState().folders, openCompose, getMessageBody: loadedBody, replyAll });
   const shortcutRef = useRef(null);
-  shortcutRef.current = { loadRemoteImages, handleUnsubscribe, print: handlePrint };
+  shortcutRef.current = { loadRemoteImages, handleUnsubscribe, print: handlePrint, star: handleStar };
   useEffect(() => {
     if (!selected) return;
-    const onLoadImages = () => { if (expanded) shortcutRef.current.loadRemoteImages(); };
-    const onUnsubscribe = () => shortcutRef.current.handleUnsubscribe();
+    // A message window on top takes these keys itself (MessagePane); the card behind it must not
+    // act too, or r would open a second reply to the wrong message and s star both.
+    const onTop = () => Boolean(topOpenMessageWindow(useStore.getState()));
+    const onLoadImages = () => { if (expanded && !onTop()) shortcutRef.current.loadRemoteImages(); };
+    const onUnsubscribe = () => { if (!onTop()) shortcutRef.current.handleUnsubscribe(); };
     // Print the selected message, as the print shortcut does in the single-message pane.
-    const onPrint = () => { if (expanded) shortcutRef.current.print(); };
+    const onPrint = () => { if (expanded && !onTop()) shortcutRef.current.print(); };
+    // ConversationPane routes the reply shortcuts to the matching composer.
+    const onToggleStar = () => { if (!onTop()) shortcutRef.current.star(); };
     shortcutBus.on('loadRemoteImages', onLoadImages);
     shortcutBus.on('unsubscribe', onUnsubscribe);
     shortcutBus.on('printMessage', onPrint);
+    shortcutBus.on('toggleStar', onToggleStar);
     return () => {
       shortcutBus.off('loadRemoteImages', onLoadImages);
       shortcutBus.off('unsubscribe', onUnsubscribe);
       shortcutBus.off('printMessage', onPrint);
+      shortcutBus.off('toggleStar', onToggleStar);
     };
   }, [selected, expanded]);
 
@@ -370,9 +386,7 @@ export default function ConversationMessageCard({ message, expanded, onToggle, o
             <ReplySplitButton
               key={`reply-${message.id}`}
               defaultReplyAll={replyDefault === 'replyAll'}
-              onReply={replyAll => (onInlineReply
-                ? onInlineReply(message, replyAll)
-                : openReplyFromMessage(message, { accounts, folders: useStore.getState().folders, openCompose, getMessageBody: loadedBody, replyAll }))}
+              onReply={replyAll => (onInlineReply ? onInlineReply(message, replyAll) : openReply(replyAll))}
               touch={isMobile}
             />
             {aiReplyEnabled && !isMobile && (

@@ -41,7 +41,7 @@ import {
   readPastedRecipientText,
 } from '../utils/recipientInput.js';
 import { resolveSignatureEnabled } from '../utils/composeSignature.js';
-import { UNDO_SEND_SECONDS, undoWindowMs, trackHeldSend, reopenCompose, sendErrorText } from '../utils/heldSend.js';
+import { undoWindowMs, trackHeldSend, reopenCompose, sendErrorText } from '../utils/heldSend.js';
 import { openSentMessage } from '../utils/openSentMessage.js';
 import { aiReplyAvailable, loadReplyConversation, buildReplyPrompt, MAX_INSTRUCTION_CHARS } from '../utils/aiReply.js';
 import { frameGeometry } from '../utils/frameGeometry.js';
@@ -51,6 +51,7 @@ import { buildAiRewritePrompt } from '../utils/aiRewrite.js';
 import { createAiSlashHandlers } from '../utils/aiSlashPrompt.js';
 import { resizeAutoTextarea, observeTextareaResize } from '../utils/textareaResize.js';
 import { stripTags } from '../utils/stripTags.js';
+import { mentionsAttachment, writtenEditorText, writtenHtmlText, writtenText } from '../utils/attachmentReminder.js';
 import { aiTextToHtml } from '../utils/aiText.js';
 import { browserTimeZone, checkSendAt, formatSendAt } from '../utils/scheduleTimes.js';
 import {
@@ -59,6 +60,36 @@ import {
 } from '../utils/scheduledCompose.js';
 import { ComposeQuestion, ScheduledStrip, SendLaterIcon, SendLaterMenu, SendLaterSheet } from './SendLater.jsx';
 import { PluginSlot } from '../plugins/PluginSlot.jsx';
+
+// An image file as the composer inserts it: { src, width }. Most images are redrawn at most maxW
+// pixels wide (resizeImageToDataUrl). A GIF keeps its own bytes, since redrawing keeps only its
+// first frame (#885); one wider than maxW gets a width instead, which the sent mail keeps too.
+// A GIF is kept as it is up to maxGifBytes: its data URL goes out with every autosave and send, and
+// the template editor's body is capped at 1 MB. A larger one is redrawn like any other image,
+// which keeps its first frame only.
+export const MAX_EDITOR_GIF_BYTES = 3 * 1024 * 1024;
+
+export async function prepareEditorImage(file, maxW = 800, { maxGifBytes = MAX_EDITOR_GIF_BYTES } = {}) {
+  if (file?.type !== 'image/gif' || !(file.size <= maxGifBytes)) return { src: await resizeImageToDataUrl(file, maxW), width: null };
+  const src = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  const naturalWidth = await new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.onload = () => resolve(img.naturalWidth || img.width);
+    img.onerror = reject;
+    img.src = src;
+  });
+  return { src, width: naturalWidth > maxW ? maxW : null };
+}
+
+// The image node to insert for { src, width } from prepareEditorImage.
+export function editorImageAttrs({ src, width }) {
+  return width ? { src, width } : { src };
+}
 
 // Resize an image blob/file to max maxW pixels wide, preserving aspect ratio.
 // Returns a Promise<string> of a base64 data URL.
@@ -199,9 +230,9 @@ export function createComposeEditorProps(aiSlash = null) {
       event.preventDefault();
       const file = imageItem.getAsFile();
       if (file) {
-        resizeImageToDataUrl(file).then(dataUrl => {
+        prepareEditorImage(file).then(image => {
           view.dispatch(view.state.tr.replaceSelectionWith(
-            view.state.schema.nodes.image.create({ src: dataUrl })
+            view.state.schema.nodes.image.create(editorImageAttrs(image))
           ));
         }).catch(() => {});
       }
@@ -264,7 +295,7 @@ function resolveFrom(val) {
 
 export default function ComposeModal() {
   const { t, i18n } = useTranslation();
-  const { closeCompose, composeData, accounts, addNotification, plaintextEmail, setThreadMessages, setPrepareComposeSwitch, updateComposePersistedKey } = useStore();
+  const { closeCompose, composeData, accounts, addNotification, plaintextEmail, setThreadMessages, setPrepareComposeSwitch, updateComposePersistedKey, undoSendSeconds } = useStore();
   const composeSession = useRef(useStore.getState().composeSession).current;
   const composeOwner = useRef(useStore.getState().user?.id).current;
   const isMobile = useMobile();
@@ -521,7 +552,10 @@ export default function ComposeModal() {
 
   const editor = useEditor({
     extensions: createComposeExtensions(() => editorPlaceholderRef.current),
-    content: composeData?.body || '',
+    // A plain-text draft has to become HTML first, or the editor collapses its line breaks.
+    content: composeData?.bodyIsHtml === false
+      ? aiTextToHtml(composeData.body)
+      : composeData?.body || '',
     // TipTap rewrites the HTML it loads, so a draft saved by another client never equals its
     // own source. Baseline on what the editor holds, or merely opening a draft counts as an
     // edit and autosave replaces it, expunging the original along with its attachments.
@@ -558,8 +592,8 @@ export default function ComposeModal() {
   const insertImageIntoEditor = useCallback(async (file) => {
     if (!file || !file.type.startsWith('image/')) return;
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
-      editor?.chain().focus().setImage({ src: dataUrl }).run();
+      const image = await prepareEditorImage(file);
+      editor?.chain().focus().setImage(editorImageAttrs(image)).run();
     } catch { /* intentional */ }
   }, [editor]);
 
@@ -1156,12 +1190,11 @@ export default function ComposeModal() {
     }
 
     if (!skipAttachWarn) {
+      // What the sender wrote, without quoted mail (#870).
       const composedText = plaintextEmail
-        ? body
-        : (htmlMode ? stripTags(htmlSource) : (editor?.getText() ?? ''));
-      const keywords = t('compose.attachmentKeywords').split('|');
-      const lower = composedText.toLowerCase();
-      const hasAttachmentWord = keywords.some(kw => lower.includes(kw.toLowerCase()));
+        ? writtenText(body)
+        : (htmlMode ? writtenHtmlText(htmlSource) : writtenEditorText(editor?.state?.doc));
+      const hasAttachmentWord = mentionsAttachment(composedText, t('compose.attachmentKeywords').split('|'));
       const hasNoAttachment = attachments.length === 0 && fwdAttachments.length === 0 && scheduledAttachments.length === 0;
       if (hasAttachmentWord && hasNoAttachment) {
         warnContinueRef.current = resume;
@@ -1299,8 +1332,9 @@ export default function ComposeModal() {
       const sendResult = await api.post('/mail/send', {
         ...payload,
         // The server holds the message this long so it can still be undone, and deletes the
-        // draft only once the message is delivered.
-        undoSeconds: UNDO_SEND_SECONDS,
+        // draft only once the message is delivered. 0 (Undo Send Off) sends straight away:
+        // the server answers delivered, not pending, so no Undo toast appears.
+        undoSeconds: undoSendSeconds,
         ...(hasDraft ? { draft: { uid: savedDraft.uid, folder: savedDraft.folder, accountId: savedDraft.accountId } } : {}),
       }, { 'X-Idempotency-Key': idempotencyKeyRef.current });
       // Send confirmed — clear the key so a subsequent send from a reused modal gets a fresh one.
@@ -1364,7 +1398,7 @@ export default function ComposeModal() {
         // attachments included, if they undo it or it fails once this composer is gone.
         const restoreData = buildRestoreData(built);
         const pendingId = sendResult.pendingId;
-        const undoMs = undoWindowMs(sendResult.remainingMs);
+        const undoMs = undoWindowMs(sendResult.remainingMs, undoSendSeconds);
         const shownSubject = subject || t('common.noSubject');
         const { addNotification: notify, removeNotification } = useStore.getState();
         const undo = trackHeldSend(
@@ -1804,8 +1838,12 @@ export default function ComposeModal() {
       if (result.uid != null) {
         draftPointerRef.current = { uid: result.uid, folder: result.folder, accountId };
         setDraftUid(result.uid);
+        // Put away for the lock screen, the composer's state is restore data (buildRestoreData),
+        // held by lockCompose rather than composeData.
+        const latest = useStore.getState();
+        const restored = latest.composeData?.restored || latest.lockCompose?.session === composeSession;
         updateComposePersistedKey(composeSession, `${accountId}:${result.folder}:${result.uid}:${result.messageId || ""}:${composeData?.draftUidValidity || ""}`,
-          useStore.getState().composeData?.restored ? { draftUid: result.uid, draftFolder: result.folder, draftAccountId: accountId } : {});
+          restored ? { draftUid: result.uid, draftFolder: result.folder, draftAccountId: accountId } : {});
       }
       unsavedRestoreRef.current = false;
       const before = useStore.getState().replyDraftRevision;
@@ -1882,7 +1920,7 @@ export default function ComposeModal() {
     }
   }, [editor, plaintextEmail]);
 
-  const doSaveDraft = async ({ closeAfter = false, silent = false } = {}) => {
+  const doSaveDraft = async ({ closeAfter = false, silent = false, once = false } = {}) => {
     if (scheduledEdit) return false;
     if (unsupportedSenderRef.current) { if (!silent) setError(t('compose.unsupportedDraftFrom', { defaultValue: 'Choose a configured sender before saving or sending this draft.' })); return false; }
     if (composeData?.unresolvedExternalAttachments
@@ -1890,7 +1928,7 @@ export default function ComposeModal() {
       if (!silent) setError(t('compose.draftHasAttachments'));
       return false;
     }
-    const ok = await composeSwitchRef.current.save({ force: !silent, allowUnsupported: true });
+    const ok = await composeSwitchRef.current.save({ force: !silent, allowUnsupported: true, once });
     if (!ok) {
       if (!silent && unsupportedRef.current()) setError(t('compose.draftHasAttachments'));
       return false;
@@ -1938,6 +1976,9 @@ export default function ComposeModal() {
   // drift apart between the two triggers.
   const runAutosave = useCallback(async () => {
     try {
+      // Turned off in Settings (#810): read at each trigger, so the change reaches a message
+      // already open. Save draft, saving on close and a switch to another message still save.
+      if (!useStore.getState().autosaveDrafts) return;
       const s = autosaveRef.current;
       if (!s) return;
       const ok = shouldAutosave({
@@ -1954,7 +1995,9 @@ export default function ComposeModal() {
         // Deliberately doSaveDraft rather than handleSaveDraft: the latter raises the
         // attachment dialog, which must never appear unprompted. Attachments are not carried
         // by drafts either way, and preserving the text still beats losing everything.
-        if (await s.doSaveDraft({ silent: true })) lastSaveAtRef.current = Date.now();
+        // One write: what is typed meanwhile waits for the next tick that isAutosaveDue allows,
+        // rather than being saved the moment this save finishes (#810).
+        if (await s.doSaveDraft({ silent: true, once: true })) lastSaveAtRef.current = Date.now();
       } finally {
         autosaveInFlightRef.current = false;
       }
@@ -2070,10 +2113,11 @@ export default function ComposeModal() {
       return;
     }
     setCloseDialogMode('close');
+    // Something unsaved: ask. Nothing to save closes, a draft reopened from Drafts and left as it
+    // was included: it stays in Drafts unchanged. It used to ask here too, with only Discard and
+    // Keep editing on offer, so the only ways out were deleting it or not closing (#868). Deleting
+    // stays on the Discard button.
     if (isDirty() || switchBlockRef.current()) {
-      setShowCloseDialog(true);
-    } else if (draftUid != null && draftWasPreExisting.current) {
-      // Opened from the drafts list with no modifications — ask to discard or keep.
       setShowCloseDialog(true);
     } else {
       closeCompose();
@@ -2100,6 +2144,13 @@ export default function ComposeModal() {
         return;
       }
       useStore.getState().invalidateReplyDrafts();
+      // Drafts kept the row until reloaded by hand (#880): take it out now, then reload the list,
+      // which the server already answers without it.
+      const { messages, removeMessage } = useStore.getState();
+      // uid is a bigint, so list rows carry it as a string; the pointer may hold a number.
+      messages.filter(m => m.account_id === accountId && m.folder === folder && String(m.uid) === String(uid))
+        .forEach(m => removeMessage(m.id));
+      window.dispatchEvent(new CustomEvent('mailflow:refresh'));
     }
     const active = useStore.getState();
     if (active.composing && active.composeSession === composeSession) closeCompose();
@@ -2473,7 +2524,8 @@ export default function ComposeModal() {
           <button
             onClick={() => {
               if (scheduledEdit) { handleClose(); return; }
-              if (isDirty() || switchBlockRef.current() || (draftUid != null && draftWasPreExisting.current)) {
+              // As handleClose: an untouched reopened draft closes and stays in Drafts (#868).
+              if (isDirty() || switchBlockRef.current()) {
                 setCloseDialogMode('close');
                 setShowDiscardSheet(true);
               } else {

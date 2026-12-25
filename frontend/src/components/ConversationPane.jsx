@@ -11,6 +11,7 @@ import {
   newestConversationMessage,
 } from '../utils/conversation.js';
 import { archiveThread, deleteThread, spamThread, moveThread, snoozeThread, inAccount, otherAccountsDraft } from '../utils/threadActions.js';
+import { listFolderScope } from '../utils/roleViews.js';
 import { advanceSelectionAfterRemoval, adjacentRow, openAdjacentRow } from '../utils/listSelection.js';
 import { useSwipeBack } from '../hooks/useSwipeBack.js';
 import SwipePager from './SwipePager.jsx';
@@ -72,6 +73,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
   const withShortcut = useShortcutTitle();
   const addNotification = useStore(s => s.addNotification);
   const accounts = useStore(s => s.accounts);
+  const roleViewFolders = useStore(s => s.roleViewFolders);
   const selectedRow = useStore(s => {
     const pool = s.searchQuery?.trim() ? s.searchResults : s.messages;
     return pool.find(message => message.id === selectedMessageId)
@@ -381,8 +383,9 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
       // Archive, delete and move keep drafts and the rest apart, by the selected message (keepDraftsApart).
       anchorId: selectedMessageId,
       // Archive moves only the copies in the folder being viewed, as the list's archive does: the
-      // unified inbox is every account's INBOX, an account view is that account's folder.
-      folder: folder || (unified ? 'INBOX' : folder),
+      // unified inbox is every account's INBOX, an account view is that account's folder, and
+      // Sent, Drafts or Archive across accounts each account's own (utils/roleViews.js).
+      folder: unified ? listFolderScope({ selectedAccountId: null, selectedFolder: folder, roleViewFolders }) : folder,
       // Whose copies every action takes, Archive's included, as ReadingPane decides: in one
       // account's view the row's account even when the reader picked the other account's copy
       // under the row, and null in the unified inbox.
@@ -404,6 +407,31 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
     });
     if (!taken) sayNothingTaken(name);
   };
+
+  // The spam shortcut with no rows selected (#793): this bar's Spam, for the whole conversation, as
+  // the single-message pane's shortcut runs its own Spam button. A message window on top takes it.
+  const moveButtonRef = useRef(null);
+  const spamShortcutRef = useRef(null);
+  spamShortcutRef.current = () => runAction('spam', spamThread);
+  // And the move shortcut (#849): this bar's Move picker, under its button.
+  const moveShortcutRef = useRef(null);
+  moveShortcutRef.current = () => {
+    if (picker?.view === 'move') return;
+    const button = moveButtonRef.current;
+    if (button) openPicker({ currentTarget: button }, 'move');
+  };
+  useEffect(() => {
+    if (!selectedHere) return;
+    const onTop = () => Boolean(topOpenMessageWindow(useStore.getState()));
+    const onMarkSpam = () => { if (!onTop()) spamShortcutRef.current(); };
+    const onMoveToFolder = () => { if (!onTop()) moveShortcutRef.current(); };
+    shortcutBus.on('markSpamOpen', onMarkSpam);
+    shortcutBus.on('moveToFolderOpen', onMoveToFolder);
+    return () => {
+      shortcutBus.off('markSpamOpen', onMarkSpam);
+      shortcutBus.off('moveToFolderOpen', onMoveToFolder);
+    };
+  }, [selectedHere]);
 
   // A flag change on one card: the pane's copy of the thread and the list's copy both change.
   const updateConversationMessage = (id, patch) => {
@@ -520,7 +548,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         <ActionBtn onClick={() => runAction('archive', archiveThread)} label={t('message.archive')} title={withShortcut(t('message.archive'), 'archive')} touch={isMobile}>
           <ArchiveIcon />
         </ActionBtn>
-        <ActionBtn onClick={e => openPicker(e, 'move')} label={t('contextMenu.moveToFolder')} touch={isMobile} popup expanded={picker?.view === 'move'}>
+        <ActionBtn btnRef={moveButtonRef} onClick={e => openPicker(e, 'move')} label={t('contextMenu.moveToFolder')} title={withShortcut(t('contextMenu.moveToFolder'), 'moveToFolder')} touch={isMobile} popup expanded={picker?.view === 'move'}>
           <MoveIcon />
         </ActionBtn>
         <ActionBtn onClick={e => openPicker(e, 'snooze')} label={t('contextMenu.snooze.label')} touch={isMobile} popup expanded={picker?.view === 'snooze'}>
@@ -528,7 +556,7 @@ export default function ConversationPane({ threadId, folder, unified = false, ac
         </ActionBtn>
         {!hasBackBar && headerMessage && <PluginSlot name="message-header-meta" ctx={headerContext} />}
         <div style={{ flex: 1 }} />
-        <ActionBtn onClick={() => runAction('spam', spamThread)} label={t('contextMenu.markAsSpam')} touch={isMobile}>
+        <ActionBtn onClick={() => runAction('spam', spamThread)} label={t('contextMenu.markAsSpam')} title={withShortcut(t('contextMenu.markAsSpam'), 'markSpam')} touch={isMobile}>
           <SpamIcon />
         </ActionBtn>
         <ActionBtn onClick={printConversation} label={t('message.printConversation')} touch={isMobile}>

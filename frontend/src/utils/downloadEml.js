@@ -1,10 +1,7 @@
-// Download a message's raw RFC 822 source as an .eml file (#381). A same-origin anchor click carries
-// the session cookie; the route sets the Content-Disposition filename. Shared by the message pane
-// (desktop toolbar and mobile More menu) and the message-list context menu.
-// In an iOS standalone PWA, navigating an anchor directly replaces the app with a document view
-// whose Close button reloads "/", so fetch and share through deliverFile instead.
-
+// Use the native share sheet in an iOS PWA so closing the download keeps the open message.
+// saveUrl handles browser downloads and the Android app's download bridge (#857).
 import { deliverFile, filenameFromDisposition, isStandaloneIosPwa } from './fileDownload.js';
+import { saveUrl } from './saveFile.js';
 
 export function emlDownloadUrl(messageId) {
   return `/api/mail/messages/${encodeURIComponent(messageId)}/raw.eml`;
@@ -32,11 +29,6 @@ export function downloadEml(messageId, doc = globalThis.document, {
     })();
     return true;
   }
-  const a = doc.createElement('a');
-  a.href = url;
-  a.download = '';
-  doc.body.appendChild(a);
-  a.click();
-  a.remove();
+  saveUrl(url, { fallbackName: 'message.eml', doc });
   return true;
 }

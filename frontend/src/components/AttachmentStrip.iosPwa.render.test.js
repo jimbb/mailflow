@@ -11,6 +11,9 @@ import { transform } from 'sucrase';
 
 registerHooks({
   load(url, context, nextLoad) {
+    if (url.endsWith('/src/store/index.js')) {
+      return { format: 'module', shortCircuit: true, source: 'export const useStore = select => select({ addNotification() {} });' };
+    }
     if (url.endsWith('react-i18next/dist/es/index.js') || url.endsWith('/react-i18next')) {
       return { format: 'module', shortCircuit: true, source: [
         'export const useTranslation = () => ({ t: (k) => k, i18n: { language: "en", changeLanguage: () => {} } });',

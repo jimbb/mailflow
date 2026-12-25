@@ -124,7 +124,7 @@ test('a list of conversations takes back one row per conversation', () => {
   const older = { id: 'tb-1', account_id: 'a', folder: 'INBOX', thread_id: 't', date: '2026-11-20T11:55:16Z' };
   const newer = { id: 'tb-2', account_id: 'a', folder: 'INBOX', thread_id: 't', date: '2026-11-25T14:42:54Z' };
   const other = { id: 'o', account_id: 'a', folder: 'INBOX', thread_id: 'u', date: '2026-11-22T00:00:00Z' };
-  useStore.setState({ threadedView: true, threadedSearch: true });
+  useStore.setState({ threadedView: true });
   open('a', 'INBOX', [{ ...newer, message_count: 2 }, other]);
   useStore.getState().removeMessages(['tb-2']);
   useStore.getState().restoreMessages([older, newer]);
@@ -136,11 +136,21 @@ test('a list of conversations takes back one row per conversation', () => {
   useStore.setState({ messages: [{ ...newer, message_count: 2 }, other] });
   useStore.getState().restoreMessages([older, newer]);
   assert.deepEqual(ids(), ['tb-2', 'o'], 'nothing added beside the row the refresh listed');
+});
 
-  open('a', 'INBOX', [other]);
-  useStore.setState({ searchQuery: 'tether', searchResults: [{ ...newer, message_count: 2 }] });
-  useStore.getState().restoreMessages([older]);
-  assert.deepEqual(useStore.getState().searchResults.map(m => m.id), ['tb-2'], 'nor beside it in threaded search');
+test('a list of conversations takes back the row it showed, not the reader\'s newer reply', () => {
+  // Deleted from the pane with every message of the conversation, the reader's reply in Sent
+  // included, then undone: the Inbox showed the reply as a single message and lost the row.
+  const received = { id: 'r-1', account_id: 'a', folder: 'INBOX', thread_id: 'r', date: '2026-11-28T09:00:00Z', is_read: false };
+  const reply = { id: 'r-2', account_id: 'a', folder: 'Sent', thread_id: 'r', date: '2026-11-28T10:00:00Z', is_read: true };
+  const other = { id: 'o', account_id: 'a', folder: 'INBOX', thread_id: 'u', date: '2026-11-22T00:00:00Z' };
+  useStore.setState({ threadedView: true });
+  open('a', 'INBOX', [{ ...received, message_count: 2, unread_count: 1 }, other]);
+  useStore.getState().removeMessage('r-1');
+  useStore.getState().removeMessage('r-2');
+  useStore.getState().restoreMessages([received, reply]);
+  assert.deepEqual(ids(), ['r-1', 'o']);
+  assert.equal(useStore.getState().messages[0].message_count, 2, 'the row as the list showed it');
 });
 
 test('a list of messages takes back every message of a conversation', () => {
